@@ -33,3 +33,7 @@ export interface PollResponse {
   peers: PeerDot[];
   signals: SignalMsg[];
 }
+
+// Payload of a server auto-decline sent because the requested user is gone
+// (reaped or left), so the requester can be told why.
+export const DECLINE_OFFLINE = "offline";

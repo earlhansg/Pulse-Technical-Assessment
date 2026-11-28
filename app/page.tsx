@@ -9,7 +9,7 @@ import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
 import { POLL_INTERVAL_MS, shouldRejoin } from "@/lib/presence";
-import { type PeerDot, type SignalMsg } from "@/lib/types";
+import { DECLINE_OFFLINE, type PeerDot, type SignalMsg } from "@/lib/types";
 
 type Conn =
   | { kind: "idle" }
@@ -231,7 +231,11 @@ export default function Home() {
         const c = connRef.current;
         if (c.kind === "requesting" && c.peerId === sig.fromId) {
           if (requestTimer.current) clearTimeout(requestTimer.current);
-          teardown("Request declined.");
+          teardown(
+            sig.payload === DECLINE_OFFLINE
+              ? "They went offline."
+              : "Request declined.",
+          );
         }
         break;
       }

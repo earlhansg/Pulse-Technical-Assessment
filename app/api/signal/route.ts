@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import type { SignalType } from "@/lib/types";
+import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -58,8 +58,8 @@ export async function POST(request: NextRequest) {
       select: { busy: true },
     });
     if (!target) {
-      // Target went offline — tell the initiator it was declined.
-      await sendDecline(toId, fromId);
+      // Target went offline — tell the initiator it was declined, and why.
+      await sendDecline(toId, fromId, DECLINE_OFFLINE);
       return Response.json({ ok: true, autoDeclined: true });
     }
     if (target.busy) {
@@ -91,8 +91,12 @@ export async function POST(request: NextRequest) {
 }
 
 // Helper: deliver an auto-decline from `target` back to `initiator`.
-async function sendDecline(targetId: string, initiatorId: string) {
+async function sendDecline(
+  targetId: string,
+  initiatorId: string,
+  reason: string | null = null,
+) {
   await prisma.signal.create({
-    data: { fromId: targetId, toId: initiatorId, type: "decline", payload: null },
+    data: { fromId: targetId, toId: initiatorId, type: "decline", payload: reason },
   });
 }
