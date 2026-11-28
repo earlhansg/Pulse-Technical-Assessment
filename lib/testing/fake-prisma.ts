@@ -1,0 +1,121 @@
+// Test-only, in-memory stand-in for the Prisma client used by the route handlers.
+// It models only the calls and `where` shapes the routes use (equality, lt, gte, not, in), so a
+// route test runs the real handler logic against rows it can inspect, with no database.
+
+type Op = { lt?: Date; gte?: Date; not?: unknown; in?: unknown[] };
+type Where = Record<string, unknown>;
+
+export interface PresenceRow {
+  id: string;
+  lat: number;
+  lng: number;
+  busy: boolean;
+  lastSeen: Date;
+}
+
+export interface SignalRow {
+  id: string;
+  fromId: string;
+  toId: string;
+  type: string;
+  payload: string | null;
+  createdAt: Date;
+}
+
+const value = (v: unknown) => (v instanceof Date ? v.getTime() : v);
+
+function matches(row: object, where: Where = {}): boolean {
+  return Object.entries(where).every(([key, cond]) => {
+    const actual = value((row as Record<string, unknown>)[key]);
+    if (cond === null || typeof cond !== "object" || cond instanceof Date) {
+      return actual === value(cond);
+    }
+    const op = cond as Op;
+    if (op.lt !== undefined && !((actual as number) < (value(op.lt) as number))) return false;
+    if (op.gte !== undefined && !((actual as number) >= (value(op.gte) as number))) return false;
+    if ("not" in op && actual === value(op.not)) return false;
+    if (op.in !== undefined && !op.in.map(value).includes(actual)) return false;
+    return true;
+  });
+}
+
+export function createFakePrisma() {
+  const presenceRows: PresenceRow[] = [];
+  const signalRows: SignalRow[] = [];
+  let nextSignalId = 1;
+
+  function removeWhere<T extends object>(rows: T[], where?: Where) {
+    let count = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (matches(rows[i], where)) {
+        rows.splice(i, 1);
+        count++;
+      }
+    }
+    return { count };
+  }
+
+  return {
+    presenceRows,
+    signalRows,
+    reset() {
+      presenceRows.length = 0;
+      signalRows.length = 0;
+      nextSignalId = 1;
+    },
+    presence: {
+      async updateMany({ where, data }: { where?: Where; data: Partial<PresenceRow> }) {
+        const hit = presenceRows.filter((r) => matches(r, where));
+        for (const r of hit) Object.assign(r, data);
+        return { count: hit.length };
+      },
+      async deleteMany({ where }: { where?: Where } = {}) {
+        return removeWhere(presenceRows, where);
+      },
+      async findMany({ where }: { where?: Where } = {}) {
+        return presenceRows.filter((r) => matches(r, where)).map((r) => ({ ...r }));
+      },
+      async findUnique({ where }: { where: { id: string } }) {
+        const row = presenceRows.find((r) => r.id === where.id);
+        return row ? { ...row } : null;
+      },
+      async upsert({
+        where,
+        create,
+        update,
+      }: {
+        where: { id: string };
+        create: PresenceRow;
+        update: Partial<PresenceRow>;
+      }) {
+        const row = presenceRows.find((r) => r.id === where.id);
+        if (row) return Object.assign(row, update);
+        presenceRows.push({ ...create });
+        return create;
+      },
+    },
+    signal: {
+      async create({ data }: { data: Omit<SignalRow, "id" | "createdAt"> }) {
+        const row: SignalRow = {
+          id: String(nextSignalId++),
+          createdAt: new Date(),
+          ...data,
+          payload: data.payload ?? null,
+        };
+        signalRows.push(row);
+        return row;
+      },
+      async findMany({ where }: { where?: Where } = {}) {
+        return signalRows
+          .filter((r) => matches(r, where))
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .map((r) => ({ ...r }));
+      },
+      async deleteMany({ where }: { where?: Where } = {}) {
+        return removeWhere(signalRows, where);
+      },
+    },
+  };
+}
+
+export type FakePrisma = ReturnType<typeof createFakePrisma>;

@@ -27,6 +27,9 @@ export interface SignalMsg {
 }
 
 export interface PollResponse {
+  // false when the server has no presence row for the caller (reaped after a
+  // pause, or removed by leave): the client must re-join to be visible again.
+  present: boolean;
   peers: PeerDot[];
   signals: SignalMsg[];
 }
