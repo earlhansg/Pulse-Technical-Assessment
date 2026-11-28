@@ -15,8 +15,11 @@ model Presence {
   id       String   @id // client-generated session uuid
   lat      Float // ALREADY privacy-offset coords (raw is never stored)
   lng      Float
-  busy     Boolean  @default(false) // true while in an active connection
-  lastSeen DateTime
+  busy      Boolean  @default(false) // true while in an active connection
+  // The other peer's id while busy (null when free), so the server can free
+  // the partner when this user ends the chat, leaves or is reaped.
+  partnerId String?
+  lastSeen  DateTime
 
   @@index([lastSeen])
 }
