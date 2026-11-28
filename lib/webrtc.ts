@@ -46,6 +46,9 @@ interface PeerCallbacks {
   onRemoteStream: (stream: MediaStream | null) => void;
   onConnectionState: (state: RTCPeerConnectionState) => void;
   onChannelOpen: () => void;
+  // The data channel closed without us closing the session. `peerHungUp` is true when the
+  // connection was still up, i.e. the stranger closed it (hung up, closed the tab).
+  onChannelClose: (peerHungUp: boolean) => void;
 }
 
 const ICE_CONFIG: RTCConfiguration = {
@@ -107,6 +110,14 @@ export class PeerSession {
 
   private wireDataChannel(dc: RTCDataChannel) {
     dc.onopen = () => this.cb.onChannelOpen();
+    // The stranger closing their side closes ours within a second, while ICE takes ~16 s to report
+    // `failed` (#5). A channel can also close because the network went away, so the connection
+    // state tells the two apart: a peer that hung up leaves it `connected`. Our own close() also
+    // fires this, and is ignored.
+    dc.onclose = () => {
+      if (this.closed) return;
+      this.cb.onChannelClose(this.pc.connectionState === "connected");
+    };
     dc.onmessage = (e) => {
       const msg = decodePeerMessage(e.data);
       if (!msg) return;

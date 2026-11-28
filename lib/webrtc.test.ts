@@ -14,6 +14,7 @@ class FakeDataChannel {
   sent: string[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
 
   send(data: string) {
     this.sent.push(data);
@@ -89,6 +90,7 @@ function newSession(initiator: boolean) {
     onRemoteStream: vi.fn(),
     onConnectionState: vi.fn(),
     onChannelOpen: vi.fn(),
+    onChannelClose: vi.fn(),
   };
   const session = new PeerSession(initiator, cb);
   return { session, pc: FakePeerConnection.last, onSignal: cb.onSignal, cb };
@@ -243,5 +245,63 @@ describe("PeerSession data channel messages", () => {
     for (const msg of messages) {
       expect(decodePeerMessage(encodePeerMessage(msg))).toEqual(msg);
     }
+  });
+});
+
+// #5: a stranger closing their tab closes the data channel within a second, but ICE only reports
+// `failed` ~16 s later. The channel close is the fast signal; the connection state tells a hang-up
+// (still connected) from a network failure (already disconnected or failed).
+describe("PeerSession data channel close", () => {
+  beforeEach(() => {
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("the remote closing the channel while connected reports a hang-up, on both roles", () => {
+    const { a, b, aChannel, bChannel } = connectedPair();
+    a.pc.connectionState = "connected";
+    b.pc.connectionState = "connected";
+
+    bChannel.onclose?.();
+    aChannel.onclose?.();
+
+    expect(b.cb.onChannelClose.mock.calls).toEqual([[true]]);
+    expect(a.cb.onChannelClose.mock.calls).toEqual([[true]]);
+  });
+
+  it.each(["disconnected", "failed"] as RTCPeerConnectionState[])(
+    "a channel closing once the connection is %s reports a network failure",
+    (state) => {
+      const { b, bChannel } = connectedPair();
+      b.pc.connectionState = state;
+
+      bChannel.onclose?.();
+
+      expect(b.cb.onChannelClose.mock.calls).toEqual([[false]]);
+    },
+  );
+
+  // ICE failing with no channel close (e.g. the network dropped) must still reach the page,
+  // which shows the network message for it.
+  it("an ICE failure is forwarded as the connection state", () => {
+    const { b } = connectedPair();
+    b.pc.connectionState = "failed";
+
+    (b.pc.onconnectionstatechange as () => void)();
+
+    expect(b.cb.onConnectionState).toHaveBeenCalledWith("failed");
+    expect(b.cb.onChannelClose).not.toHaveBeenCalled();
+  });
+
+  it("our own close() does not report the channel closing", () => {
+    const { b, bChannel } = connectedPair();
+    b.pc.connectionState = "connected";
+
+    b.session.close();
+    bChannel.onclose?.(); // a real channel fires close after dc.close()
+
+    expect(b.cb.onChannelClose).not.toHaveBeenCalled();
   });
 });
