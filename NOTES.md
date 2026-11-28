@@ -15,7 +15,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #1 | 1 | Two users can never connect: queued ICE candidates are dropped | fixed | `f11a378` |
 | #2 | 1 | Chat messages never reach the other person | fixed | `6527f95` |
 | #3 | 1 | Dots of users who left never disappear from the map | fixed | `cc0f8f7`, `1d09cc6`, `c98bf79` |
-| #4 | 1 | Users stay busy after a chat ends or their partner leaves | open | — |
+| #4 | 1 | Users stay busy after a chat ends or their partner leaves | fixed | `1e27f7e` + the leave/reap fix after it |
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | open | — |
 | #6 | 1 | Declining a stray request frees a user who is mid-call | open | — |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | open | — |
@@ -44,6 +44,22 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     - A forged `/api/leave` for A removed it, and A was back within one poll at the identical coordinates, with the notice.
     - A second forced leave kept A off the map until about 30 s after the previous re-join, and A then returned at the same coordinates again.
     - Tapping the dot of a user who was already gone showed "They went offline.".
+- **Users stayed busy after a chat ended or their partner left** (#4). Broken: `accept` marked both users `busy` (`app/api/signal/route.ts:74-78`), but only `decline` cleared it. Ending a chat (`end`) never did, and `/api/leave` and the stale reaper deleted the departed user without freeing their partner. The server stored only a boolean, so it couldn't even tell who the partner was. Each user could chat once, after which their dot stayed faded and every request to them was auto-declined. Found: by reading the busy transitions against the client's `end` paths, then replaying accept → end and accept → leave against the real route handlers. Fixed:
+  - `Presence` records the partner (`partnerId`, a nullable column with a generated migration).
+  - `end` frees the pair, but only rows actually partnered with each other.
+  - `/api/leave` and the reaper free whoever was partnered with the departed user.
+  - On the client, an `accept` that arrives after the requester stopped waiting (timeout or cancel) is answered with `end`. Otherwise that race left both users busy with the accepter stuck on "Connecting…". On the server, a late `accept` no longer overwrites the partner of a user who is already in another chat.
+  - The reaper re-checks `lastSeen` when it deletes, so a user whose poll lands between the reaper's read and its delete is spared, and their partner stays busy.
+  - Tests: `app/api/signal/route.test.ts` (either side ends; plain cancel; end racing accept; late accept; a stranger's `end` frees nobody), `app/api/leave/route.test.ts` and two reap cases in `app/api/poll/route.test.ts`. Each failed before the fix and passes after it. The in-memory Prisma stand-in used by the tests now honours `OR`. Before, an `OR` matched every row, so a test could pass without checking anything.
+  - Needs `npx prisma db push` (or `prisma migrate deploy`) on the database before deploying.
+  - Left for their own tickets: a stray `decline` still frees a mid-call user (#6), and the partner still learns of a hang-up only via ICE failure (#5).
+  - Verified: an automated run with three isolated `agent-browser` sessions (London, Paris, Berlin) against the dev server, after `db push`. The busy state was read from a third user's poll.
+    - A ended a chat with B: both were free at once, B saw "Stranger disconnected.", and C's request then reached B.
+    - C's browser was killed mid-chat with B (no leave beacon): B was freed by the reaper within about 12 s.
+    - B navigated away mid-chat with A (leave beacon): A was freed within one poll.
+    - A requested C and cancelled: nobody was busy, and C's prompt went away.
+    - Not reproduced live: the stale-accept race (an accept landing just after the requester gave up). It is covered by the route tests only.
+    - Seen, but belonging to #5: the remaining user's screen kept showing "Connected" / "Connecting…" after the partner left, although the server had already freed them.
 
 ## Phase 2 — Make it good
 
@@ -68,6 +84,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - Added **vitest** (`npm test`) as the first test runner, so Phase 1 fixes ship with a test that fails before the fix. Pinned to v4: vitest 5 needs `@types/node` ≥ 22 and the starter pins `^20`.
 - Route handlers are tested against a small in-memory Prisma stand-in (`lib/testing/fake-prisma.ts`) that models only the queries the routes make. No test touches a real database, and the vitest config sets an unroutable `DATABASE_URL` so a missed mock fails fast.
 - **A reaped client re-joins automatically with the dot it already had** (#3). Every join picks a fresh random 1–3 km offset, and right now anyone can forge `/api/leave` for any id (#8). If a re-join drew a new offset, an attacker could kick a user every 30 s and average the dots: roughly 200 m of error after an hour, tens of metres after a day (found by the security review of this fix). Restoring the stored dot gives them nothing new to average. `restore` adds no new power, since a client can already put its dot anywhere. A 30 s cap still stops a client that keeps being kicked from hammering `/api/join`. #8 removes the forged leave itself.
+- **The server records who each busy user is talking to** (#4), rather than relying on the surviving client to notice its partner is gone and free itself. That client-only approach needed no schema change, but would have left the partner busy for ~16 s (until ICE fails) and depended on #5. With `partnerId`, every way a chat can end (end, leave, reap) frees exactly the right two rows, and `end` only frees users who are actually partnered with each other, so a stray or late `end` can't free a third party's call. `busy` stays as the flag the map reads. Every write sets both fields, so `busy` is true exactly when `partnerId` is set.
 
 ## Assumptions
 
