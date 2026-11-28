@@ -1,5 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PeerSession, type DescType } from "./webrtc";
+import {
+  PeerSession,
+  decodePeerMessage,
+  encodePeerMessage,
+  type DescType,
+  type PeerControl,
+  type PeerMessage,
+} from "./webrtc";
+
+// Minimal stand-in for RTCDataChannel: it records what was sent and lets a test deliver frames.
+class FakeDataChannel {
+  readyState: RTCDataChannelState = "open";
+  sent: string[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close() {}
+}
 
 // Minimal stand-in for RTCPeerConnection. It models only the rule this bug hinges on: a browser
 // rejects addIceCandidate() while there is no remote description (InvalidStateError), and the
@@ -21,8 +42,11 @@ class FakePeerConnection {
     FakePeerConnection.last = this;
   }
 
+  channel: FakeDataChannel | null = null;
+
   createDataChannel() {
-    return { readyState: "connecting", close: () => {} };
+    this.channel = new FakeDataChannel();
+    return this.channel;
   }
 
   async setRemoteDescription(desc: RTCSessionDescriptionInit) {
@@ -58,16 +82,16 @@ const ice1: RTCIceCandidateInit = { candidate: "candidate:1", sdpMid: "0" };
 const ice2: RTCIceCandidateInit = { candidate: "candidate:2", sdpMid: "0" };
 
 function newSession(initiator: boolean) {
-  const onSignal = vi.fn();
-  const session = new PeerSession(initiator, {
-    onSignal,
+  const cb = {
+    onSignal: vi.fn(),
     onChat: vi.fn(),
     onControl: vi.fn(),
     onRemoteStream: vi.fn(),
     onConnectionState: vi.fn(),
     onChannelOpen: vi.fn(),
-  });
-  return { session, pc: FakePeerConnection.last, onSignal };
+  };
+  const session = new PeerSession(initiator, cb);
+  return { session, pc: FakePeerConnection.last, onSignal: cb.onSignal, cb };
 }
 
 // One poll batch, dispatched exactly like app/page.tsx: each signal fire-and-forget, in order.
@@ -128,5 +152,96 @@ describe("PeerSession ICE candidate queue", () => {
     await settle();
 
     expect(pc.added).toEqual([ice1]);
+  });
+});
+
+// Two sessions joined by fake channels: A is the initiator (it creates the channel), B receives
+// its end through ondatachannel, as in a real call.
+function connectedPair() {
+  const a = newSession(true);
+  const aChannel = a.pc.channel!;
+  const b = newSession(false);
+  const bChannel = new FakeDataChannel();
+  (b.pc.ondatachannel as (e: { channel: FakeDataChannel }) => void)({ channel: bChannel });
+  return { a, b, aChannel, bChannel };
+}
+
+// Carry every frame one side sent to the other side, as the real channel would.
+function carry(from: FakeDataChannel, to: FakeDataChannel) {
+  for (const data of from.sent.splice(0)) to.onmessage?.({ data });
+}
+
+const controls: PeerControl[] = ["video-request", "video-accept", "video-decline", "video-end"];
+
+// Frames a stranger could send that are not a known message shape.
+const junk: [string, unknown][] = [
+  ["non-JSON text", "{"],
+  ["non-string data", new ArrayBuffer(4)],
+  ["JSON null", "null"],
+  ["a JSON array", '["chat","x"]'],
+  ["the old 'msg' tag", '{"t":"msg","text":"x"}'],
+  ["chat without text", '{"t":"chat"}'],
+  ["chat with non-string text", '{"t":"chat","text":42}'],
+  ["an unknown control", '{"t":"ctrl","ctrl":"self-destruct"}'],
+  ["a non-string control", '{"t":"ctrl","ctrl":1}'],
+  ["an unknown tag", '{"t":"file","name":"x"}'],
+];
+
+describe("PeerSession data channel messages", () => {
+  beforeEach(() => {
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("chat sent by one peer reaches the other peer's onChat, both ways", () => {
+    const { a, b, aChannel, bChannel } = connectedPair();
+
+    a.session.sendChat("hello from A");
+    carry(aChannel, bChannel);
+    b.session.sendChat("héllo 👋 from B");
+    carry(bChannel, aChannel);
+
+    expect(b.cb.onChat).toHaveBeenCalledTimes(1);
+    expect(b.cb.onChat).toHaveBeenCalledWith("hello from A");
+    expect(a.cb.onChat).toHaveBeenCalledTimes(1);
+    expect(a.cb.onChat).toHaveBeenCalledWith("héllo 👋 from B");
+    expect(a.cb.onControl).not.toHaveBeenCalled();
+    expect(b.cb.onControl).not.toHaveBeenCalled();
+  });
+
+  it("every video control round-trips to the other peer's onControl", () => {
+    const { a, b, aChannel, bChannel } = connectedPair();
+
+    for (const ctrl of controls) a.session.sendControl(ctrl);
+    carry(aChannel, bChannel);
+
+    expect(b.cb.onControl.mock.calls).toEqual(controls.map((ctrl) => [ctrl]));
+    expect(b.cb.onChat).not.toHaveBeenCalled();
+  });
+
+  it.each(junk)("decodePeerMessage rejects %s", (_label, raw) => {
+    expect(decodePeerMessage(raw)).toBeNull();
+  });
+
+  it("frames that are not a known shape never reach onChat or onControl", () => {
+    const { b, bChannel } = connectedPair();
+
+    for (const [, data] of junk) bChannel.onmessage?.({ data });
+
+    expect(b.cb.onChat).not.toHaveBeenCalled();
+    expect(b.cb.onControl).not.toHaveBeenCalled();
+  });
+
+  it("encodePeerMessage output decodes back to the same message", () => {
+    const messages: PeerMessage[] = [
+      { t: "chat", text: "héllo 👋, \"quoted\" and \ escaped" },
+      ...controls.map((ctrl): PeerMessage => ({ t: "ctrl", ctrl })),
+    ];
+
+    for (const msg of messages) {
+      expect(decodePeerMessage(encodePeerMessage(msg))).toEqual(msg);
+    }
   });
 });

@@ -1,9 +1,43 @@
 export type DescType = "offer" | "answer" | "ice";
-export type PeerControl =
-  | "video-request"
-  | "video-accept"
-  | "video-decline"
-  | "video-end";
+// One list drives both the PeerControl type and the receive-side allow-list.
+export const PEER_CONTROLS = [
+  "video-request",
+  "video-accept",
+  "video-decline",
+  "video-end",
+] as const;
+export type PeerControl = (typeof PEER_CONTROLS)[number];
+
+// The data-channel wire format, defined once. Every send goes through encodePeerMessage and the
+// single receive handler through decodePeerMessage, so the two sides can't drift apart again
+// (#2: sendChat tagged frames "msg" while the receiver only accepted "chat").
+export type PeerMessage =
+  | { t: "chat"; text: string }
+  | { t: "ctrl"; ctrl: PeerControl };
+
+export function encodePeerMessage(msg: PeerMessage): string {
+  return JSON.stringify(msg);
+}
+
+// Frames come from an anonymous stranger, so anything that is not exactly a known shape is
+// rejected here (null) instead of reaching the UI. Rejected frames are not logged: they may hold
+// chat text, and chat content must never leave the two browsers.
+export function decodePeerMessage(raw: unknown): PeerMessage | null {
+  if (typeof raw !== "string") return null;
+  let msg: unknown;
+  try {
+    msg = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof msg !== "object" || msg === null) return null;
+  const { t, text, ctrl } = msg as Record<string, unknown>;
+  if (t === "chat" && typeof text === "string") return { t, text };
+  if (t === "ctrl" && PEER_CONTROLS.includes(ctrl as PeerControl)) {
+    return { t, ctrl: ctrl as PeerControl };
+  }
+  return null;
+}
 
 interface PeerCallbacks {
   onSignal: (type: DescType, payload: string) => void;
@@ -74,14 +108,10 @@ export class PeerSession {
   private wireDataChannel(dc: RTCDataChannel) {
     dc.onopen = () => this.cb.onChannelOpen();
     dc.onmessage = (e) => {
-      try {
-        const msg = JSON.parse(e.data as string);
-        if (msg.t === "chat" && typeof msg.text === "string") {
-          this.cb.onChat(msg.text);
-        } else if (msg.t === "ctrl" && typeof msg.ctrl === "string") {
-          this.cb.onControl(msg.ctrl as PeerControl);
-        }
-      } catch {}
+      const msg = decodePeerMessage(e.data);
+      if (!msg) return;
+      if (msg.t === "chat") this.cb.onChat(msg.text);
+      else this.cb.onControl(msg.ctrl);
     };
   }
 
@@ -132,16 +162,16 @@ export class PeerSession {
   }
 
   sendChat(text: string) {
-    this.safeSend({ t: "msg", text });
+    this.safeSend({ t: "chat", text });
   }
 
   sendControl(ctrl: PeerControl) {
     this.safeSend({ t: "ctrl", ctrl });
   }
 
-  private safeSend(obj: unknown) {
+  private safeSend(msg: PeerMessage) {
     if (this.dc && this.dc.readyState === "open") {
-      this.dc.send(JSON.stringify(obj));
+      this.dc.send(encodePeerMessage(msg));
     }
   }
 
