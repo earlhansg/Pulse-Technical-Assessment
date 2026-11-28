@@ -12,7 +12,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 
 | Ticket | Phase | Summary | Status | Commit |
 |:--|:--|:--|:--|:--|
-| #1 | 1 | Two users can never connect: queued ICE candidates are dropped | fixed | `fix/1-ice-candidate-flush` |
+| #1 | 1 | Two users can never connect: queued ICE candidates are dropped | fixed | `f11a378` |
 | #2 | 1 | Chat messages never reach the other person | open | — |
 | #3 | 1 | Dots of users who left never disappear from the map | open | — |
 | #4 | 1 | Users stay busy after a chat ends or their partner leaves | open | — |
@@ -32,6 +32,8 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 -->
 
 - **Two users could never connect; chat stayed on "Connecting…"** (#1). Broken: `PeerSession.handleSignal` flushed queued ICE candidates *before* `setRemoteDescription` (`lib/webrtc.ts:110`). A poll batch carries the description and its candidates together, and `page.tsx` dispatches them without awaiting, so every candidate was queued after that flush and never added. Neither side got a remote candidate and ICE never started. Found: by reading the code, then reproducing it with two real `PeerSession`s in Chrome. Fixed: the queue is flushed right after `setRemoteDescription`. `lib/webrtc.test.ts` uses a fake `RTCPeerConnection` that rejects candidates until a remote description exists, and covers the answerer, the initiator and renegotiation. It failed before the fix and passes after it.
+  - Verified: an automated run with two isolated `agent-browser` sessions in different locations, using Chrome's fake camera. Both sides showed "Connected" about 6 s after Accept, and video worked both ways, including ending it and starting it again. A control run with the old `lib/webrtc.ts` stayed on "Connecting…" for over 20 s.
+  - **Manual testing not done yet.** The full manual checklist in two browsers has not been run for this fix, because I hit other open Phase 1 bugs while testing: dots of closed sessions stay on the map (#3), and chat text is not delivered (#2). The checklist will be run once those are fixed.
 
 ## Phase 2 — Make it good
 
