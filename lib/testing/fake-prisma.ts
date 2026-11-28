@@ -1,5 +1,5 @@
 // Test-only, in-memory stand-in for the Prisma client used by the route handlers.
-// It models only the calls and `where` shapes the routes use (equality, lt, gte, not, in), so a
+// It models only the calls and `where` shapes the routes use (equality, lt, gte, not, in, OR), so a
 // route test runs the real handler logic against rows it can inspect, with no database.
 
 type Op = { lt?: Date; gte?: Date; not?: unknown; in?: unknown[] };
@@ -10,6 +10,7 @@ export interface PresenceRow {
   lat: number;
   lng: number;
   busy: boolean;
+  partnerId: string | null;
   lastSeen: Date;
 }
 
@@ -26,6 +27,8 @@ const value = (v: unknown) => (v instanceof Date ? v.getTime() : v);
 
 function matches(row: object, where: Where = {}): boolean {
   return Object.entries(where).every(([key, cond]) => {
+    // Prisma's OR: a list of where-objects, any one of which may match.
+    if (key === "OR") return (cond as Where[]).some((branch) => matches(row, branch));
     const actual = value((row as Record<string, unknown>)[key]);
     if (cond === null || typeof cond !== "object" || cond instanceof Date) {
       return actual === value(cond);
@@ -85,13 +88,14 @@ export function createFakePrisma() {
         update,
       }: {
         where: { id: string };
-        create: PresenceRow;
+        create: Omit<PresenceRow, "partnerId"> & { partnerId?: string | null };
         update: Partial<PresenceRow>;
       }) {
         const row = presenceRows.find((r) => r.id === where.id);
         if (row) return Object.assign(row, update);
-        presenceRows.push({ ...create });
-        return create;
+        const created = { partnerId: null, ...create };
+        presenceRows.push(created);
+        return created;
       },
     },
     signal: {

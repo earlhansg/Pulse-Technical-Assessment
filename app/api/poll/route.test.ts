@@ -15,7 +15,7 @@ const db = prisma as unknown as FakePrisma;
 const T0 = new Date("2026-11-29T12:00:00Z").getTime();
 
 function seed(id: string) {
-  db.presenceRows.push({ id, lat: 51.5, lng: -0.1, busy: false, lastSeen: new Date(Date.now()) });
+  db.presenceRows.push({ id, lat: 51.5, lng: -0.1, busy: false, partnerId: null, lastSeen: new Date(Date.now()) });
 }
 
 async function pollAs(id: string): Promise<PollResponse> {
@@ -102,6 +102,52 @@ describe("GET /api/poll", () => {
     vi.setSystemTime(T0 + STALE_MS + 1);
     expect((await pollAs("bob")).present).toBe(true);
     expect(db.presenceRows.map((r) => r.id)).toEqual(["bob"]);
+  });
+
+  it("frees the chat partner of a reaped user, and only them", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    seed("dave");
+    const pair = (a: string, b: string) => {
+      Object.assign(db.presenceRows.find((r) => r.id === a)!, { busy: true, partnerId: b });
+      Object.assign(db.presenceRows.find((r) => r.id === b)!, { busy: true, partnerId: a });
+    };
+    pair("alice", "bob"); // bob's tab dies mid-chat
+    pair("carol", "dave"); // an unrelated chat that keeps polling
+
+    // Everyone but bob keeps polling.
+    vi.setSystemTime(T0 + STALE_MS / 2);
+    for (const id of ["alice", "carol", "dave"]) await pollAs(id);
+    vi.setSystemTime(T0 + STALE_MS + 1);
+    const peers = (await pollAs("alice")).peers;
+
+    expect(peers.map((p) => p.id)).not.toContain("bob");
+    const row = (id: string) => db.presenceRows.find((r) => r.id === id);
+    expect(row("alice")).toMatchObject({ busy: false, partnerId: null });
+    expect(row("carol")).toMatchObject({ busy: true, partnerId: "dave" });
+    expect(peers.find((p) => p.id === "dave")).toMatchObject({ busy: true });
+  });
+
+  it("spares a user who heartbeats between the reaper's read and its delete", async () => {
+    seed("alice");
+    seed("bob");
+    Object.assign(db.presenceRows[0], { busy: true, partnerId: "bob" });
+    Object.assign(db.presenceRows[1], { busy: true, partnerId: "alice" });
+
+    vi.setSystemTime(T0 + STALE_MS + 1);
+    // alice's reaper reads bob as stale, then bob's own poll lands before the delete.
+    const findMany = db.presence.findMany.bind(db.presence);
+    vi.spyOn(db.presence, "findMany").mockImplementationOnce(async (args) => {
+      const stale = await findMany(args);
+      db.presenceRows.find((r) => r.id === "bob")!.lastSeen = new Date(Date.now());
+      return stale;
+    });
+    await pollAs("alice");
+
+    const row = (id: string) => db.presenceRows.find((r) => r.id === id);
+    expect(row("bob")).toBeDefined();
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob" });
   });
 
   it("rejects a poll without an id", async () => {

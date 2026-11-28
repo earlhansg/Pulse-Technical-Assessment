@@ -224,6 +224,11 @@ export default function Home() {
           if (requestTimer.current) clearTimeout(requestTimer.current);
           startPeer(sig.fromId, true);
           setConn({ kind: "connecting", peerId: sig.fromId });
+        } else {
+          // We stopped waiting (timed out or cancelled) while this accept was
+          // in flight, so the server now holds us both busy as partners. End it
+          // so both are freed and the accepter isn't left on "Connecting…".
+          void sendSignal(sessionId, sig.fromId, "end");
         }
         break;
       }

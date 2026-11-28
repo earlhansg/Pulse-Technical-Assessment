@@ -30,9 +30,33 @@ export async function GET(request: NextRequest) {
     data: { lastSeen: new Date(now) },
   });
 
-  // 2) Reap stale presence rows and orphaned signals (independent deletes —
+  // 2) Reap stale presence rows and orphaned signals (independent writes —
   // no atomicity needed, and avoids transactions over a PgBouncer pooler).
-  await prisma.presence.deleteMany({ where: { lastSeen: { lt: staleCutoff } } });
+  // Each reaped user's chat partner is freed too, or they'd stay busy forever.
+  // The delete re-checks the cutoff so a user who heartbeated since our read
+  // survives, and only the partners of rows really gone are freed.
+  const stale = await prisma.presence.findMany({
+    where: { lastSeen: { lt: staleCutoff } },
+    select: { id: true },
+  });
+  if (stale.length > 0) {
+    const staleIds = stale.map((p) => p.id);
+    await prisma.presence.deleteMany({
+      where: { id: { in: staleIds }, lastSeen: { lt: staleCutoff } },
+    });
+    const survivors = await prisma.presence.findMany({
+      where: { id: { in: staleIds } },
+      select: { id: true },
+    });
+    const survived = new Set(survivors.map((p) => p.id));
+    const reapedIds = staleIds.filter((id) => !survived.has(id));
+    if (reapedIds.length > 0) {
+      await prisma.presence.updateMany({
+        where: { partnerId: { in: reapedIds } },
+        data: { busy: false, partnerId: null },
+      });
+    }
+  }
   await prisma.signal.deleteMany({ where: { createdAt: { lt: signalCutoff } } });
 
   // 3) Online peers, excluding self.

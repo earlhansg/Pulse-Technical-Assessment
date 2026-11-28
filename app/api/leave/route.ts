@@ -20,8 +20,14 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "invalid id" }, { status: 400 });
   }
 
-  // Independent cleanup deletes — no atomicity needed (and interactive
+  // Independent cleanup writes — no atomicity needed (and interactive
   // transactions are unreliable over a PgBouncer pooler).
+  // Free whoever was in a chat with the leaver, or they'd stay busy (and
+  // auto-decline every request) until they reload.
+  await prisma.presence.updateMany({
+    where: { partnerId: id },
+    data: { busy: false, partnerId: null },
+  });
   await prisma.signal.deleteMany({
     where: { OR: [{ toId: id }, { fromId: id }] },
   });
