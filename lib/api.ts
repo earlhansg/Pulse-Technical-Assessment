@@ -1,16 +1,23 @@
 // Client-side helpers for talking to the coordination API.
 import type { PollResponse, SignalType } from "@/lib/types";
 
+// Returns the (offset) dot the server stored, or null if the join was refused.
+// With `restore`, lat/lng must be a dot an earlier join returned: the server
+// stores it as is instead of picking a new random offset.
 export async function join(
   id: string,
   lat: number,
   lng: number,
-): Promise<void> {
-  await fetch("/api/join", {
+  restore = false,
+): Promise<{ lat: number; lng: number } | null> {
+  const res = await fetch("/api/join", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id, lat, lng }),
+    body: JSON.stringify({ id, lat, lng, restore }),
   });
+  if (!res.ok) return null;
+  const { lat: dotLat, lng: dotLng } = await res.json();
+  return { lat: dotLat, lng: dotLng };
 }
 
 export async function poll(id: string): Promise<PollResponse> {
