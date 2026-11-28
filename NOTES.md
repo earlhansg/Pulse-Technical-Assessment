@@ -14,7 +14,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 |:--|:--|:--|:--|:--|
 | #1 | 1 | Two users can never connect: queued ICE candidates are dropped | fixed | `f11a378` |
 | #2 | 1 | Chat messages never reach the other person | fixed | `6527f95` |
-| #3 | 1 | Dots of users who left never disappear from the map | open | — |
+| #3 | 1 | Dots of users who left never disappear from the map | fixed | `cc0f8f7`, `1d09cc6`, `c98bf79` |
 | #4 | 1 | Users stay busy after a chat ends or their partner leaves | open | — |
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | open | — |
 | #6 | 1 | Declining a stray request frees a user who is mid-call | open | — |
@@ -36,6 +36,14 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - **Manual testing not done yet.** The full manual checklist in two browsers has not been run for this fix, because I hit other open Phase 1 bugs while testing: dots of closed sessions stay on the map (#3), and chat text is not delivered (#2). The checklist will be run once those are fixed.
 - **Chat messages never reached the other person** (#2). Broken: the sender and receiver disagreed on the data-channel message tag. `sendChat` sent `{ t: "msg" }` (`lib/webrtc.ts:135`), but the receiver only accepted `t === "chat"` and silently dropped everything else, so your own panel showed the message and the stranger's never did. Found: by reading send against receive, then confirmed in Chrome (a raw `{"t":"chat"}` frame was delivered, `sendChat()` was not). Fixed: the wire format is now defined once in `lib/webrtc.ts` (`PeerMessage`, `encodePeerMessage`, `decodePeerMessage`), and every send and the single receive handler go through it, so a wrong tag is a type error and a failing test instead of a silent drop. The decoder also checks video controls against one allow-list (`PEER_CONTROLS`) instead of trusting any string from the stranger. `lib/webrtc.test.ts` sends chat both ways and every video control through fake channels, and checks that malformed frames never reach the UI. The chat test failed before the fix and passes after it.
   - Verified: an automated run with two isolated `agent-browser` sessions (London and Paris) using Chrome's fake camera. Chat went both ways, including emoji, and video request, accept and end still worked over the same channel. Then checked by hand in two browsers: chat works both ways.
+- **Dots of users who left never disappeared from the map** (#3). Broken: the heartbeat in `/api/poll` refreshed `lastSeen` on *every* presence row (`updateMany({ where: {} })`, `app/api/poll/route.ts:25`), so the stale reaper that runs right after it never found a stale row while anyone was online. A tab that died without a clean leave (crash, lost beacon, mobile tab killed) stayed on the map indefinitely. Found: by reading the poll handler, then running the real route handlers under Node with an in-memory Prisma stand-in and a controlled clock. Fixed: the heartbeat is scoped to the caller (`where: { id }`). `app/api/poll/route.test.ts` polls as one user every 1.5 s for 30 s and checks the other is reaped, and that a poll touches only the caller's row. Both failed before the fix and pass after it.
+  - **New failure mode the fix exposes:** a tab that stops polling for more than `STALE_MS` but stays open (background-tab timer throttling, laptop sleep, network drop) is now reaped too, and the client only joined once, so that user kept seeing others while being invisible. The poll response now carries `present` (the heartbeat's own row count), and the client re-joins at most once per 30 s (`shouldRejoin` in `lib/presence.ts`, unit-tested). The re-join restores the **same** offset dot: `/api/join` returns the dot it stored, and the client sends it back with `restore: true`, so no new random offset is drawn and the raw location is not sent again (`app/api/join/route.test.ts`).
+  - **Requests to a user who is gone** were already auto-declined by the server, but the requester saw the generic "Request declined.". The auto-decline now carries the reason `"offline"` and the UI says "They went offline.". A busy user's auto-decline is unchanged. Covered by `app/api/signal/route.test.ts`.
+  - Verified: an automated run with two isolated `agent-browser` sessions (London and Paris) against the dev server.
+    - Closing B with its leave call suppressed made B's dot vanish from A's map after 15 s.
+    - A forged `/api/leave` for A removed it, and A was back within one poll at the identical coordinates, with the notice.
+    - A second forced leave kept A off the map until about 30 s after the previous re-join, and A then returned at the same coordinates again.
+    - Tapping the dot of a user who was already gone showed "They went offline.".
 
 ## Phase 2 — Make it good
 
@@ -58,6 +66,8 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 ## Key decisions
 
 - Added **vitest** (`npm test`) as the first test runner, so Phase 1 fixes ship with a test that fails before the fix. Pinned to v4: vitest 5 needs `@types/node` ≥ 22 and the starter pins `^20`.
+- Route handlers are tested against a small in-memory Prisma stand-in (`lib/testing/fake-prisma.ts`) that models only the queries the routes make. No test touches a real database, and the vitest config sets an unroutable `DATABASE_URL` so a missed mock fails fast.
+- **A reaped client re-joins automatically with the dot it already had** (#3). Every join picks a fresh random 1–3 km offset, and right now anyone can forge `/api/leave` for any id (#8). If a re-join drew a new offset, an attacker could kick a user every 30 s and average the dots: roughly 200 m of error after an hour, tens of metres after a day (found by the security review of this fix). Restoring the stored dot gives them nothing new to average. `restore` adds no new power, since a client can already put its dot anywhere. A 30 s cap still stops a client that keeps being kicked from hammering `/api/join`. #8 removes the forged leave itself.
 
 ## Assumptions
 

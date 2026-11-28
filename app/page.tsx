@@ -8,8 +8,8 @@ import ChatPanel, { type ChatMessage } from "./components/ChatPanel";
 import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
-import { POLL_INTERVAL_MS } from "@/lib/presence";
-import { type PeerDot, type SignalMsg } from "@/lib/types";
+import { POLL_INTERVAL_MS, shouldRejoin } from "@/lib/presence";
+import { DECLINE_OFFLINE, type PeerDot, type SignalMsg } from "@/lib/types";
 
 type Conn =
   | { kind: "idle" }
@@ -231,7 +231,11 @@ export default function Home() {
         const c = connRef.current;
         if (c.kind === "requesting" && c.peerId === sig.fromId) {
           if (requestTimer.current) clearTimeout(requestTimer.current);
-          teardown("Request declined.");
+          teardown(
+            sig.payload === DECLINE_OFFLINE
+              ? "They went offline."
+              : "Request declined.",
+          );
         }
         break;
       }
@@ -270,6 +274,31 @@ export default function Home() {
     processSignalRef.current = processSignal;
   });
 
+  // The server reaps a row after STALE_MS without a poll, which also hits a
+  // live tab that was paused (background throttling, sleep, network drop).
+  // Re-join with the same offset dot the server gave us, so a re-join (even one
+  // forced by someone else's leave call) never reveals a new offset sample.
+  const myDot = useRef<{ lat: number; lng: number } | null>(null);
+  const lastRejoinAt = useRef<number | null>(null);
+  async function rejoinIfReaped(present: boolean) {
+    const now = Date.now();
+    if (!shouldRejoin(present, lastRejoinAt.current, now)) return;
+    // Without a confirmed dot (the first join failed) this is a first join.
+    const dot = myDot.current;
+    const coords = dot ?? myLocation;
+    if (!coords) return;
+    lastRejoinAt.current = now;
+    const stored = await join(sessionId, coords.lat, coords.lng, dot !== null);
+    if (!stored) return;
+    myDot.current = stored;
+    showNotice("You were offline for a moment and are back on the map.");
+  }
+
+  const rejoinIfReapedRef = useRef(rejoinIfReaped);
+  useEffect(() => {
+    rejoinIfReapedRef.current = rejoinIfReaped;
+  });
+
   useEffect(() => {
     if (phase !== "live" || !sessionId) return;
     let active = true;
@@ -281,6 +310,7 @@ export default function Home() {
         if (!active) return;
         setPeers(data.peers);
         for (const s of data.signals) processSignalRef.current(s);
+        await rejoinIfReapedRef.current(data.present);
       } catch {}
       if (active) timer = setTimeout(tick, POLL_INTERVAL_MS);
     };
@@ -305,7 +335,7 @@ export default function Home() {
 
   async function handleReady(lat: number, lng: number) {
     setMyLocation({ lat, lng });
-    await join(sessionId, lat, lng);
+    myDot.current = await join(sessionId, lat, lng);
     setPhase("live");
   }
 

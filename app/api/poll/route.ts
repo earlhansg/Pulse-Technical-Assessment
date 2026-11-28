@@ -21,9 +21,12 @@ export async function GET(request: NextRequest) {
   const staleCutoff = new Date(now - STALE_MS);
   const signalCutoff = new Date(now - SIGNAL_TTL_MS);
 
-  // 1) Heartbeat — refresh lastSeen for the caller.
-  await prisma.presence.updateMany({
-    where: {},
+  // 1) Heartbeat — refresh lastSeen for the caller only. Refreshing every row
+  // would keep users whose tab died alive forever, since the reaper below
+  // would never find a stale row. The count tells the caller whether its row
+  // still exists (it can be reaped after a long pause, e.g. a sleeping laptop).
+  const { count } = await prisma.presence.updateMany({
+    where: { id },
     data: { lastSeen: new Date(now) },
   });
 
@@ -54,6 +57,7 @@ export async function GET(request: NextRequest) {
   }
 
   const response: PollResponse = {
+    present: count > 0,
     peers: peers.map((p) => ({
       id: p.id,
       lat: p.lat,
