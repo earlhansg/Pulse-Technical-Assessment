@@ -109,6 +109,10 @@ export function createFakePrisma() {
         signalRows.push(row);
         return row;
       },
+      async createMany({ data }: { data: Omit<SignalRow, "id" | "createdAt">[] }) {
+        for (const row of data) await this.create({ data: row });
+        return { count: data.length };
+      },
       async findMany({ where }: { where?: Where } = {}) {
         return signalRows
           .filter((r) => matches(r, where))

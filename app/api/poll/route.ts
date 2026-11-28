@@ -51,6 +51,16 @@ export async function GET(request: NextRequest) {
     const survived = new Set(survivors.map((p) => p.id));
     const reapedIds = staleIds.filter((id) => !survived.has(id));
     if (reapedIds.length > 0) {
+      // A crashed tab sends no leave beacon, so tell each partner here, the
+      // same way /api/leave does (#5).
+      const partners = await prisma.presence.findMany({
+        where: { partnerId: { in: reapedIds } },
+        select: { id: true, partnerId: true },
+      });
+      const ends = partners.flatMap(({ id: toId, partnerId: fromId }) =>
+        fromId ? [{ fromId, toId, type: "end", payload: null }] : [],
+      );
+      if (ends.length > 0) await prisma.signal.createMany({ data: ends });
       await prisma.presence.updateMany({
         where: { partnerId: { in: reapedIds } },
         data: { busy: false, partnerId: null },

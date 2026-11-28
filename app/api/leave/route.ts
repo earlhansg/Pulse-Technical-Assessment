@@ -24,6 +24,10 @@ export async function POST(request: NextRequest) {
   // transactions are unreliable over a PgBouncer pooler).
   // Free whoever was in a chat with the leaver, or they'd stay busy (and
   // auto-decline every request) until they reload.
+  const partners = await prisma.presence.findMany({
+    where: { partnerId: id },
+    select: { id: true },
+  });
   await prisma.presence.updateMany({
     where: { partnerId: id },
     data: { busy: false, partnerId: null },
@@ -31,6 +35,15 @@ export async function POST(request: NextRequest) {
   await prisma.signal.deleteMany({
     where: { OR: [{ toId: id }, { fromId: id }] },
   });
+  // Tell each partner the chat is over, as if the leaver had pressed End, so
+  // their next poll shows "Stranger disconnected." instead of a dead chat until
+  // ICE fails ~16 s later (#5). Written after the delete above, which would
+  // remove it, since it is a signal from the leaver.
+  if (partners.length > 0) {
+    await prisma.signal.createMany({
+      data: partners.map((p) => ({ fromId: id, toId: p.id, type: "end", payload: null })),
+    });
+  }
   await prisma.presence.deleteMany({ where: { id } });
 
   return Response.json({ ok: true });
