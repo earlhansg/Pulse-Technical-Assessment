@@ -17,7 +17,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #3 | 1 | Dots of users who left never disappear from the map | fixed | `cc0f8f7`, `1d09cc6`, `c98bf79` |
 | #4 | 1 | Users stay busy after a chat ends or their partner leaves | fixed | `1e27f7e` + the leave/reap fix after it |
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | fixed | `30820aa` + the client fix after it |
-| #6 | 1 | Declining a stray request frees a user who is mid-call | open | — |
+| #6 | 1 | Declining a stray request frees a user who is mid-call | fixed | this commit (hash recorded with the verification) |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | open | — |
 | #8 | 3 | API trusts client-supplied session ids | open | — |
 | #9 | 3 | API has no rate limiting or abuse controls | open | — |
@@ -70,6 +70,9 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     - A's browser was killed mid-chat (a crash, so no leave and no channel close): B showed "Connection failed (network)." after ~16 s. ICE failure lands just before the reaper's `end` (15 s plus up to one poll). A dead browser looks the same as a lost network, so this is expected.
     - Then checked by hand in two Chrome windows (PR #17), not yet in Firefox: closing one tab mid-chat shows "Stranger disconnected." on the other within ~2 s.
   - Left for its own ticket: a request whose sender leaves while the target is looking at "A stranger wants to connect" (#16). The server records the pair only on accept, so leave can't find the target.
+- **A user in a chat could show as available, and new requests reached them** (#6). Broken: if C's request reached B just before B accepted A, it passed the server's busy check (which only runs when a request arrives). B's client then auto-declined C, as it does for any request while it isn't idle (`app/page.tsx:226`), and the server handled every `decline` by freeing **both** users it named (`app/api/signal/route.ts:102-106`). B was marked free mid-chat, so the next request to B was delivered and declined again. Found: by reading the busy transitions after #4 (which scoped `end` but deliberately left `decline` for this ticket), then replaying that order against the real route handler. Fixed: `decline` now gets the same guard as `end`. It only frees two users who are each other's partner, so a decline between someone in a chat and a third person frees nobody. A decline sent before any accept frees nobody either, because nobody is busy yet. No client or schema change.
+  - Tests: `app/api/signal/route.test.ts` replays the issue's order (B stays busy with A, and D's request is auto-declined) and checks that a decline in either direction between B (mid-call) and C frees nobody. All three failed before the fix and pass after it. The existing test where two partners decline each other still frees both.
+  - Left for #8: a forged `decline` or `end` between two real partners still frees them, because the API can't tell who is calling.
 
 ## Phase 2 — Make it good
 

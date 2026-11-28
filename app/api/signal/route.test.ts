@@ -137,6 +137,42 @@ describe("POST /api/signal busy lifecycle", () => {
     expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
   });
 
+  it("a user mid-call who declines a stray request stays busy, and the next request is auto-declined", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    seed("dave");
+    // carol's request lands before bob accepts alice, so it passes the busy check.
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+    await send({ fromId: "carol", toId: "bob", type: "request" });
+    await send({ fromId: "bob", toId: "alice", type: "accept" });
+
+    // bob's client is no longer idle, so it auto-declines carol (page.tsx).
+    await send({ fromId: "bob", toId: "carol", type: "decline" });
+
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob" });
+    expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
+
+    const res = await send({ fromId: "dave", toId: "bob", type: "request" });
+    expect(await res.json()).toEqual({ ok: true, autoDeclined: true });
+  });
+
+  it.each([
+    ["bob", "carol"],
+    ["carol", "bob"],
+  ])("a decline from %s to %s, with bob mid-call, frees nobody", async (fromId, toId) => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    await connect("alice", "bob");
+
+    await send({ fromId, toId, type: "decline" });
+
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob" });
+    expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
+    expect(row("carol")).toMatchObject({ busy: false, partnerId: null });
+  });
+
   it("a late accept does not steal a user who is already in another chat", async () => {
     seed("alice");
     seed("bob");

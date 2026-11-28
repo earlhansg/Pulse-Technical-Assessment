@@ -71,10 +71,11 @@ export async function POST(request: NextRequest) {
   // Busy transitions. Each busy row records its partner, so the pair can be
   // freed later even if one side leaves or is reaped (see /api/leave, /api/poll).
   // - accept: the connection is now active → mark BOTH peers busy, as partners.
-  // - end: free the pair, but only rows actually partnered with each other, so
-  //   a stray end (e.g. a cancelled request to someone now in another chat)
-  //   can't free a third party's call.
-  // - decline: free both peers (narrowed in #6).
+  // - end / decline: free the pair, but only rows actually partnered with each
+  //   other, so a stray one can't free anyone's call. Stray ones are normal: a
+  //   cancelled request to someone now in another chat, or the auto-decline a
+  //   user in a chat sends to a request that slipped in just before they
+  //   accepted (#6). A decline before any accept frees nobody, as nobody is busy.
   if (signalType === "accept") {
     // Independent writes: no transactions over the PgBouncer pooler. A row
     // already in another chat is left alone: a late accept (the requester gave
@@ -89,7 +90,7 @@ export async function POST(request: NextRequest) {
         data: { busy: true, partnerId },
       });
     }
-  } else if (signalType === "end") {
+  } else if (signalType === "end" || signalType === "decline") {
     await prisma.presence.updateMany({
       where: {
         OR: [
@@ -97,11 +98,6 @@ export async function POST(request: NextRequest) {
           { id: toId, partnerId: fromId },
         ],
       },
-      data: { busy: false, partnerId: null },
-    });
-  } else if (signalType === "decline") {
-    await prisma.presence.updateMany({
-      where: { id: { in: [fromId, toId] } },
       data: { busy: false, partnerId: null },
     });
   }
