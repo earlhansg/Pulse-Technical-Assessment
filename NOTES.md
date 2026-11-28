@@ -68,6 +68,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - Verified: an automated run with two isolated `agent-browser` sessions (London, Paris) against the dev server.
     - A navigated away mid-chat (tab close, `pagehide`): B showed "Stranger disconnected." about 0.2 s later, with no network message. A's next request then reached B, so B was free.
     - A's browser was killed mid-chat (a crash, so no leave and no channel close): B showed "Connection failed (network)." after ~16 s. ICE failure lands just before the reaper's `end` (15 s plus up to one poll). A dead browser looks the same as a lost network, so this is expected.
+    - Then checked by hand in two Chrome windows (PR #17), not yet in Firefox: closing one tab mid-chat shows "Stranger disconnected." on the other within ~2 s.
   - Left for its own ticket: a request whose sender leaves while the target is looking at "A stranger wants to connect" (#16). The server records the pair only on accept, so leave can't find the target.
 
 ## Phase 2 — Make it good
