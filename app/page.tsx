@@ -74,7 +74,15 @@ export default function Home() {
   }
 
   function startPeer(peerId: string, initiator: boolean) {
-    const ps = new PeerSession(initiator, {
+    // The connection dropped on its own (the stranger hung up, or the network failed). Send `end`
+    // anyway: it frees both users on the server if the stranger's leave never arrived, and it is
+    // a no-op for a pair that is already free. A late callback from an old session is ignored.
+    const drop = (message: string) => {
+      if (peerRef.current !== ps) return;
+      void sendSignal(sessionId, peerId, "end");
+      teardown(message);
+    };
+    const ps: PeerSession = new PeerSession(initiator, {
       onSignal: (type: DescType, payload: string) => {
         void sendSignal(sessionId, peerId, type, payload);
       },
@@ -82,12 +90,13 @@ export default function Home() {
       onControl: (ctrl) => handleControl(ctrl),
       onRemoteStream: (stream) => setRemoteStream(stream),
       onConnectionState: (state) => {
-        if (state === "failed") {
-          teardown("Connection failed (network).");
-        }
+        if (state === "failed") drop("Connection failed (network).");
       },
       onChannelOpen: () => {
         setConn({ kind: "connected", peerId });
+      },
+      onChannelClose: (peerHungUp) => {
+        drop(peerHungUp ? "Stranger disconnected." : "Connection failed (network).");
       },
     });
     peerRef.current = ps;
@@ -329,7 +338,12 @@ export default function Home() {
 
   useEffect(() => {
     if (!sessionId || phase !== "live") return;
-    const onLeave = () => leave(sessionId);
+    // Close the peer first, so the stranger's data channel closes now and they see
+    // "Stranger disconnected." at once, without waiting for the leave's `end` (#5).
+    const onLeave = () => {
+      peerRef.current?.close();
+      leave(sessionId);
+    };
     window.addEventListener("pagehide", onLeave);
     window.addEventListener("beforeunload", onLeave);
     return () => {

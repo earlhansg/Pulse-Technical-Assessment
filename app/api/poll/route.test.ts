@@ -129,6 +129,31 @@ describe("GET /api/poll", () => {
     expect(peers.find((p) => p.id === "dave")).toMatchObject({ busy: true });
   });
 
+  // #5: a crashed tab sends no leave beacon, so the reaper is the only one who can tell the partner.
+  it("tells the chat partner of a reaped user with an end signal, and only them", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    seed("dave");
+    const pair = (a: string, b: string) => {
+      Object.assign(db.presenceRows.find((r) => r.id === a)!, { busy: true, partnerId: b });
+      Object.assign(db.presenceRows.find((r) => r.id === b)!, { busy: true, partnerId: a });
+    };
+    pair("alice", "bob"); // bob's tab dies mid-chat
+    pair("carol", "dave");
+
+    vi.setSystemTime(T0 + STALE_MS / 2);
+    for (const id of ["alice", "carol", "dave"]) await pollAs(id);
+    vi.setSystemTime(T0 + STALE_MS + 1);
+    const aliceSignals = (await pollAs("alice")).signals;
+
+    expect(aliceSignals).toEqual([
+      expect.objectContaining({ fromId: "bob", toId: "alice", type: "end" }),
+    ]);
+    expect((await pollAs("carol")).signals).toEqual([]);
+    expect((await pollAs("dave")).signals).toEqual([]);
+  });
+
   it("spares a user who heartbeats between the reaper's read and its delete", async () => {
     seed("alice");
     seed("bob");
@@ -148,6 +173,8 @@ describe("GET /api/poll", () => {
     const row = (id: string) => db.presenceRows.find((r) => r.id === id);
     expect(row("bob")).toBeDefined();
     expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob" });
+    // bob was not reaped, so alice must not be told he left.
+    expect(db.signalRows).toEqual([]);
   });
 
   it("rejects a poll without an id", async () => {

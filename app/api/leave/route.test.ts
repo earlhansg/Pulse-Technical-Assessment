@@ -52,6 +52,34 @@ describe("POST /api/leave", () => {
     expect(row("carol")).toMatchObject({ busy: true, partnerId: "dave" });
     expect(row("dave")).toMatchObject({ busy: true, partnerId: "carol" });
     // Only the leaver's signals are removed.
-    expect(db.signalRows).toMatchObject([{ fromId: "carol", toId: "dave" }]);
+    expect(db.signalRows).toMatchObject([
+      { fromId: "carol", toId: "dave" },
+      { fromId: "alice", toId: "bob", type: "end" },
+    ]);
+  });
+
+  // #5: without this, bob sat in a dead chat until ICE failed (~16 s), then saw a network error.
+  it("leaving mid-chat tells the partner with an end signal, and nobody else", async () => {
+    seed("alice", "bob");
+    seed("bob", "alice");
+    seed("carol");
+    await db.signal.create({ data: { fromId: "alice", toId: "bob", type: "ice", payload: "x" } });
+
+    await leave("alice");
+
+    // The leaver's pending signals are gone, and the end is the only thing left for bob.
+    expect(db.signalRows).toEqual([
+      expect.objectContaining({ fromId: "alice", toId: "bob", type: "end", payload: null }),
+    ]);
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+  });
+
+  it("leaving outside a chat writes no signal", async () => {
+    seed("alice");
+    seed("bob");
+
+    await leave("alice");
+
+    expect(db.signalRows).toEqual([]);
   });
 });

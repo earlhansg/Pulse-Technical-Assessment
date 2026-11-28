@@ -16,12 +16,13 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #2 | 1 | Chat messages never reach the other person | fixed | `6527f95` |
 | #3 | 1 | Dots of users who left never disappear from the map | fixed | `cc0f8f7`, `1d09cc6`, `c98bf79` |
 | #4 | 1 | Users stay busy after a chat ends or their partner leaves | fixed | `1e27f7e` + the leave/reap fix after it |
-| #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | open | — |
+| #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | fixed | `30820aa` + the client fix after it |
 | #6 | 1 | Declining a stray request frees a user who is mid-call | open | — |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | open | — |
 | #8 | 3 | API trusts client-supplied session ids | open | — |
 | #9 | 3 | API has no rate limiting or abuse controls | open | — |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
+| #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
 
 ## Phase 1 — Make it run
 
@@ -60,6 +61,15 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     - A requested C and cancelled: nobody was busy, and C's prompt went away.
     - Not reproduced live: the stale-accept race (an accept landing just after the requester gave up). It is covered by the route tests only.
     - Seen, but belonging to #5: the remaining user's screen kept showing "Connected" / "Connecting…" after the partner left, although the server had already freed them.
+- **When a stranger closed their tab, the other user sat in a dead chat for ~16 s, then saw "Connection failed (network)."** (#5). Broken: closing the tab only beaconed `/api/leave` (`app/page.tsx:330`), which freed the partner (#4) but never told them. The client ignored the data channel closing (`lib/webrtc.ts:108`) and only reacted when ICE reported `failed` (`app/page.tsx:85`), which also sent no `end`. Found: by reading the leave path against the client's teardown paths, and seen live while verifying #4. Fixed, in two layers:
+  - Server: `/api/leave` and the stale reaper put an `end` signal from the departed user in each partner's mailbox. The client already shows "Stranger disconnected." for it, so the partner learns within one poll (~1.5 s). This also covers a partner still on "Connecting…", where no channel is open yet, and frees a crashed tab's partner via the reaper.
+  - Client: `PeerSession` reports the data channel closing (`onChannelClose`). If the connection was still `connected`, the stranger hung up and the user sees "Stranger disconnected." at once. Any other state means the network went away, and the network message is kept. Both that path and ICE `failed` now send `end`, so the pair is freed on the server even if the stranger's leave beacon was lost. Closing the tab now closes the peer first, so the stranger's channel closes without waiting for the browser.
+  - Tests: `app/api/leave/route.test.ts` (the partner gets an `end`, nobody else does), `app/api/poll/route.test.ts` (a reaped user's partner gets an `end`; a user who was spared triggers none) and `lib/webrtc.test.ts` (channel close while connected, after `disconnected`/`failed`, and after our own `close()`). Each new assertion failed before the fix and passes after it. `app/page.tsx` has no test harness, so its part is checked by hand.
+  - Verified: an automated run with two isolated `agent-browser` sessions (London, Paris) against the dev server.
+    - A navigated away mid-chat (tab close, `pagehide`): B showed "Stranger disconnected." about 0.2 s later, with no network message. A's next request then reached B, so B was free.
+    - A's browser was killed mid-chat (a crash, so no leave and no channel close): B showed "Connection failed (network)." after ~16 s. ICE failure lands just before the reaper's `end` (15 s plus up to one poll). A dead browser looks the same as a lost network, so this is expected.
+    - Then checked by hand in two Chrome windows (PR #17), not yet in Firefox: closing one tab mid-chat shows "Stranger disconnected." on the other within ~2 s.
+  - Left for its own ticket: a request whose sender leaves while the target is looking at "A stranger wants to connect" (#16). The server records the pair only on accept, so leave can't find the target.
 
 ## Phase 2 — Make it good
 
@@ -85,6 +95,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - Route handlers are tested against a small in-memory Prisma stand-in (`lib/testing/fake-prisma.ts`) that models only the queries the routes make. No test touches a real database, and the vitest config sets an unroutable `DATABASE_URL` so a missed mock fails fast.
 - **A reaped client re-joins automatically with the dot it already had** (#3). Every join picks a fresh random 1–3 km offset, and right now anyone can forge `/api/leave` for any id (#8). If a re-join drew a new offset, an attacker could kick a user every 30 s and average the dots: roughly 200 m of error after an hour, tens of metres after a day (found by the security review of this fix). Restoring the stored dot gives them nothing new to average. `restore` adds no new power, since a client can already put its dot anywhere. A 30 s cap still stops a client that keeps being kicked from hammering `/api/join`. #8 removes the forged leave itself.
 - **The server records who each busy user is talking to** (#4), rather than relying on the surviving client to notice its partner is gone and free itself. That client-only approach needed no schema change, but would have left the partner busy for ~16 s (until ICE fails) and depended on #5. With `partnerId`, every way a chat can end (end, leave, reap) frees exactly the right two rows, and `end` only frees users who are actually partnered with each other, so a stray or late `end` can't free a third party's call. `busy` stays as the flag the map reads. Every write sets both fields, so `busy` is true exactly when `partnerId` is set.
+- **A hang-up is announced by the server and detected by the browser** (#5). The server `end` written on leave and reap is the reliable path: it works whatever state the chat is in. The data-channel close is the fast path (under a second). To tell a hang-up from a network failure when the channel closes, the browser looks at the connection state. A stranger who hung up leaves it `connected`, while a lost network shows `disconnected` (~6 s) well before the channel times out. Residual risk: if a network failure ever closed the channel while the state still read `connected`, the message would say "Stranger disconnected." instead of the network one.
 
 ## Assumptions
 
