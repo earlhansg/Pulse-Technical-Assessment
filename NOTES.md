@@ -13,7 +13,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | Ticket | Phase | Summary | Status | Commit |
 |:--|:--|:--|:--|:--|
 | #1 | 1 | Two users can never connect: queued ICE candidates are dropped | fixed | `f11a378` |
-| #2 | 1 | Chat messages never reach the other person | fixed | `fix/2-chat-message-shape` |
+| #2 | 1 | Chat messages never reach the other person | fixed | `6527f95` |
 | #3 | 1 | Dots of users who left never disappear from the map | open | — |
 | #4 | 1 | Users stay busy after a chat ends or their partner leaves | open | — |
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | open | — |
@@ -35,6 +35,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - Verified: an automated run with two isolated `agent-browser` sessions in different locations, using Chrome's fake camera. Both sides showed "Connected" about 6 s after Accept, and video worked both ways, including ending it and starting it again. A control run with the old `lib/webrtc.ts` stayed on "Connecting…" for over 20 s.
   - **Manual testing not done yet.** The full manual checklist in two browsers has not been run for this fix, because I hit other open Phase 1 bugs while testing: dots of closed sessions stay on the map (#3), and chat text is not delivered (#2). The checklist will be run once those are fixed.
 - **Chat messages never reached the other person** (#2). Broken: the sender and receiver disagreed on the data-channel message tag. `sendChat` sent `{ t: "msg" }` (`lib/webrtc.ts:135`), but the receiver only accepted `t === "chat"` and silently dropped everything else, so your own panel showed the message and the stranger's never did. Found: by reading send against receive, then confirmed in Chrome (a raw `{"t":"chat"}` frame was delivered, `sendChat()` was not). Fixed: the wire format is now defined once in `lib/webrtc.ts` (`PeerMessage`, `encodePeerMessage`, `decodePeerMessage`), and every send and the single receive handler go through it, so a wrong tag is a type error and a failing test instead of a silent drop. The decoder also checks video controls against one allow-list (`PEER_CONTROLS`) instead of trusting any string from the stranger. `lib/webrtc.test.ts` sends chat both ways and every video control through fake channels, and checks that malformed frames never reach the UI. The chat test failed before the fix and passes after it.
+  - Verified: an automated run with two isolated `agent-browser` sessions (London and Paris) using Chrome's fake camera. Chat went both ways, including emoji, and video request, accept and end still worked over the same channel. Then checked by hand in two browsers: chat works both ways.
 
 ## Phase 2 — Make it good
 
