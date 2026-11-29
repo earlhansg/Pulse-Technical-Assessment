@@ -51,6 +51,7 @@ describe("session tokens", () => {
       busy: false,
       partnerId: null,
       pendingTo: null,
+      pendingSince: null,
       lastSeen: new Date(),
     });
 

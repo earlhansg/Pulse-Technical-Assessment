@@ -15,7 +15,7 @@ vi.mock("@/lib/prisma", async () => {
 const db = prisma as unknown as FakePrisma;
 
 function seed(id: string, busy = false) {
-  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, pendingTo: null, lastSeen: new Date() });
+  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, pendingTo: null, pendingSince: null, lastSeen: new Date() });
 }
 
 function post(body: Record<string, unknown>, headers: Record<string, string> = {}) {

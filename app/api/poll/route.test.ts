@@ -17,7 +17,7 @@ const db = prisma as unknown as FakePrisma;
 const T0 = new Date("2026-11-29T12:00:00Z").getTime();
 
 function seed(id: string) {
-  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy: false, partnerId: null, pendingTo: null, lastSeen: new Date(Date.now()) });
+  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy: false, partnerId: null, pendingTo: null, pendingSince: null, lastSeen: new Date(Date.now()) });
 }
 
 const pollRaw = (id: string, query = "") =>

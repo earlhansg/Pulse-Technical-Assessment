@@ -13,6 +13,7 @@ export interface PresenceRow {
   busy: boolean;
   partnerId: string | null;
   pendingTo: string | null;
+  pendingSince: Date | null;
   lastSeen: Date;
 }
 
@@ -116,13 +117,14 @@ export function createFakePrisma() {
       async create({
         data,
       }: {
-        data: Omit<PresenceRow, "partnerId" | "pendingTo"> & Partial<Pick<PresenceRow, "partnerId" | "pendingTo">>;
+        data: Omit<PresenceRow, "partnerId" | "pendingTo" | "pendingSince"> &
+          Partial<Pick<PresenceRow, "partnerId" | "pendingTo" | "pendingSince">>;
       }) {
         // Mirrors the primary key and the unique index on tokenHash.
         if (presenceRows.some((r) => r.id === data.id || (data.tokenHash !== null && r.tokenHash === data.tokenHash))) {
           throw new Error("Unique constraint failed on Presence");
         }
-        const created = { partnerId: null, pendingTo: null, ...data };
+        const created = { partnerId: null, pendingTo: null, pendingSince: null, ...data };
         presenceRows.push(created);
         return { ...created };
       },

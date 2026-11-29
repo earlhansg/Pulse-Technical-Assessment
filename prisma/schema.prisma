@@ -27,6 +27,9 @@ model Presence {
   // Who this user has a request out to (null when none), so the server only
   // accepts that user's accept or decline, and the requester's cancel (#8).
   pendingTo String?
+  // When that request was made (set and cleared with pendingTo), so a request whose cancel was
+  // lost stops counting once the requester's own client has given up on it (#26).
+  pendingSince DateTime?
   lastSeen  DateTime
 
   @@index([lastSeen])
