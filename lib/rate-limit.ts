@@ -6,13 +6,15 @@ import { prisma } from "@/lib/prisma";
 
 export const RATE_WINDOW_MS = 60_000;
 
-// Calls allowed per caller per window. Each is at least twice what a real client needs: a poll
-// every 1.5 s is 40 a minute, a call's offer/answer/ICE burst plus a video renegotiation is a few
-// dozen signals, and a client re-joins at most once per 30 s. Join is per IP, and many users can
-// share one (mobile carrier NAT, offices), so it gets the most room.
+// Calls allowed per caller per window. Each is at least twice what a real client needs: a client
+// with a request out polls every 300 ms (HANDSHAKE_POLL_INTERVAL_MS, #12), and back-to-back
+// requests can keep that up for a minute, so up to 200 polls a minute (40 when idle). A call's
+// offer/answer/ICE burst plus a video renegotiation is a few dozen signals, and a client re-joins
+// at most once per 30 s. Join is per IP, and many users can share one (mobile carrier NAT,
+// offices), so it gets the most room.
 export const RATE_LIMITS = {
   join: 30,
-  poll: 90,
+  poll: 400,
   signal: 120,
 } as const;
 
