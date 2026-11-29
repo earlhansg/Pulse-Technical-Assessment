@@ -1,41 +1,105 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
+/* Fonts come from next/font variables, so they resolve where they are used (inline). */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/*
+ * Pulse's visual system, defined once. Pulse is dark-only (a light theme is out of scope), so
+ * tokens are named by role, not by shade. The default palette is removed: a raw `zinc-500` class
+ * compiles to nothing, which keeps every screen on these tokens (app/design-system.test.ts).
+ * Text tokens meet WCAG AA (4.5:1) on canvas, surface and the frosted surface; ratios in NOTES.md.
+ */
+@theme {
+  --color-*: initial;
+
+  /* Backgrounds, darkest to lightest */
+  --color-canvas: oklch(14.1% 0.005 285.823);
+  --color-surface: oklch(21% 0.006 285.885);
+  --color-raised: oklch(27.4% 0.006 286.033);
+  --color-control: oklch(37% 0.013 285.805);
+  --color-control-hover: oklch(44.2% 0.017 285.786);
+  --color-scrim: oklch(0% 0 0 / 0.6);
+  --color-void: oklch(0% 0 0);
+
+  /* Borders */
+  --color-line: oklch(27.4% 0.006 286.033);
+  --color-line-strong: oklch(37% 0.013 285.805);
+  --color-line-hover: oklch(55.2% 0.016 285.938);
+
+  /* Text */
+  --color-fg: oklch(96.7% 0.001 286.375);
+  --color-fg-secondary: oklch(87.1% 0.006 286.286);
+  --color-fg-muted: oklch(70.5% 0.015 286.067);
+
+  /* Actions */
+  --color-accent: oklch(76.5% 0.177 163.223);
+  --color-accent-hover: oklch(84.5% 0.143 164.978);
+  --color-on-accent: oklch(14.1% 0.005 285.823);
+  --color-danger: oklch(57.7% 0.245 27.325);
+  --color-danger-hover: oklch(50.5% 0.213 27.518);
+  --color-danger-fg: oklch(70.4% 0.191 22.216);
+  --color-on-danger: oklch(100% 0 0);
+
+  /* The frosted surface shared by everything that floats over the map */
+  --color-float: oklch(14.1% 0.005 285.823 / 0.85);
+  --color-float-line: oklch(100% 0 0 / 0.1);
+  --blur-float: 12px;
+  --shadow-float: 0 20px 40px -12px oklch(0% 0 0 / 0.5);
+
+  /* Map markers (DOM elements Mapbox positions; styled below) */
+  --color-marker-ring: oklch(100% 0 0 / 0.9);
+  --color-marker-glow: oklch(100% 0 0 / 0.4);
+
+  /* Shape */
+  --radius-pill: 9999px;
+  --radius-card: 1rem;
+  --radius-tile: 0.5rem;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --duration-fast: 100ms;
+  --animate-pulse-ring: pulse-ring 2s ease-out infinite;
+}
+
+/* One frosted look for notices, pills, prompts, the chat panel and the online count. It sets no
+   border width or text colour, so each element keeps its own (`border`, `border-l`, `text-*`). */
+@utility surface-float {
+  background-color: var(--color-float);
+  backdrop-filter: blur(var(--blur-float));
+  border-color: var(--color-float-line);
+  box-shadow: var(--shadow-float);
+}
+
+/* The video panel is opaque and full screen, so the surfaces under it can't be seen. Their blur
+   still re-renders the map behind live video, which delayed remote video by ~3 s (6 s → 9 s,
+   headless Chrome, #29), so drop it while the panel is up. */
+body:has([data-video-panel]) .surface-float {
+  backdrop-filter: none;
+}
+
+:root {
+  color-scheme: dark;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-canvas);
+  color: var(--color-fg);
 }
 
 /* Live user dots on the map */
 .pulse-dot {
   width: 14px;
   height: 14px;
-  border-radius: 9999px;
-  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--color-marker-ring);
   cursor: pointer;
   padding: 0;
-  box-shadow: 0 0 0 rgba(255, 255, 255, 0.5);
-  animation: pulse-ring 2s ease-out infinite;
-  transition: transform 0.1s ease;
+  box-shadow: 0 0 0 transparent;
+  animation: var(--animate-pulse-ring);
+  transition: transform var(--duration-fast) var(--ease-standard);
 }
 
 .pulse-dot:hover {
@@ -48,7 +112,7 @@ body {
   font-size: 18px;
   line-height: 1;
   cursor: default;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+  filter: drop-shadow(0 1px 2px var(--color-scrim));
 }
 
 .pulse-me-label {
@@ -59,21 +123,40 @@ body {
   margin-bottom: 1px;
   font-size: 10px;
   font-weight: 700;
-  color: #ffffff;
-  background: rgba(0, 0, 0, 0.6);
+  color: var(--color-fg);
+  background: var(--color-scrim);
   padding: 0 5px;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
   white-space: nowrap;
 }
 
+/* Outside @theme so the keyframes are always emitted: .pulse-dot uses them from plain CSS,
+   not through an `animate-*` utility. */
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.4);
+    box-shadow: 0 0 0 0 var(--color-marker-glow);
   }
   70% {
-    box-shadow: 0 0 0 8px rgba(255, 255, 255, 0);
+    box-shadow: 0 0 0 8px transparent;
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* Reduced motion: stop the endless dot pulse outright, and make every other animation and
+   transition finish at once (state still changes; it just doesn't move). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .pulse-dot {
+    animation: none;
   }
 }
