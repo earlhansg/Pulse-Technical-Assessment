@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
+import { MAILBOX_LIMITS, RATE_LIMITS } from "@/lib/rate-limit";
 import { authAs, tokenHashFor } from "@/lib/testing/tokens";
 import { DECLINE_OFFLINE } from "@/lib/types";
 import { POST } from "./route";
@@ -395,5 +396,138 @@ describe("POST /api/signal connection gate (#8)", () => {
   it("a signal to someone who is gone is refused", async () => {
     seed("alice");
     expect((await send({ fromId: "alice", toId: "bob", type: "end" })).status).toBe(403);
+  });
+});
+
+describe("POST /api/signal rate limit (#9)", () => {
+  const T0 = new Date("2026-11-29T12:00:00Z").getTime();
+
+  beforeEach(() => {
+    db.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const row = (id: string) => db.presenceRows.find((r) => r.id === id);
+
+  it("past the limit a signal gets 429, stores nothing and leaves pendingTo alone", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    for (let i = 0; i < RATE_LIMITS.signal; i++) {
+      expect((await send({ fromId: "alice", toId: "bob", type: "request" })).status).toBe(200);
+      db.signalRows.length = 0; // bob drains his mailbox, so only the rate limit is in play
+    }
+
+    const res = await send({ fromId: "alice", toId: "carol", type: "request" });
+
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "too many requests" });
+    expect(db.signalRows).toEqual([]);
+    expect(row("alice")!.pendingTo).toBe("bob");
+  });
+
+  it("one sender's limit doesn't block another sender", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    for (let i = 0; i <= RATE_LIMITS.signal; i++) {
+      await send({ fromId: "alice", toId: "bob", type: "request" });
+      db.signalRows.length = 0;
+    }
+
+    expect((await send({ fromId: "carol", toId: "bob", type: "request" })).status).toBe(200);
+  });
+});
+
+describe("POST /api/signal mailbox cap (#9)", () => {
+  beforeEach(() => db.reset());
+
+  const row = (id: string) => db.presenceRows.find((r) => r.id === id);
+  const pending = (toId: string, fromId?: string) =>
+    db.signalRows.filter((s) => s.toId === toId && (fromId === undefined || s.fromId === fromId)).length;
+
+  it("a partner can't queue more than the per-sender cap of signals for one user", async () => {
+    seed("alice");
+    seed("bob");
+    Object.assign(row("alice")!, { busy: true, partnerId: "bob" });
+    Object.assign(row("bob")!, { busy: true, partnerId: "alice" });
+    const ice = { fromId: "alice", toId: "bob", type: "ice", payload: "x".repeat(64 * 1024) };
+    for (let i = 0; i < MAILBOX_LIMITS.perSender; i++) {
+      expect((await send(ice)).status).toBe(200);
+    }
+
+    const res = await send(ice);
+
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "mailbox full" });
+    expect(Number(res.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(pending("bob")).toBe(MAILBOX_LIMITS.perSender);
+  });
+
+  it("one sender filling their share doesn't shut out another sender", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    for (let i = 0; i < MAILBOX_LIMITS.perSender; i++) {
+      await send({ fromId: "alice", toId: "bob", type: "request" });
+    }
+    expect((await send({ fromId: "alice", toId: "bob", type: "request" })).status).toBe(429);
+
+    expect((await send({ fromId: "carol", toId: "bob", type: "request" })).status).toBe(200);
+    expect(pending("bob", "carol")).toBe(1);
+  });
+
+  it("a full mailbox refuses every sender until its owner drains it", async () => {
+    seed("bob");
+    const senders = Array.from({ length: MAILBOX_LIMITS.total / MAILBOX_LIMITS.perSender }, (_, i) => `s${i}`);
+    for (const s of senders) {
+      seed(s);
+      for (let i = 0; i < MAILBOX_LIMITS.perSender; i++) {
+        expect((await send({ fromId: s, toId: "bob", type: "request" })).status).toBe(200);
+      }
+    }
+    seed("eve");
+    expect(pending("bob")).toBe(MAILBOX_LIMITS.total);
+
+    const full = await send({ fromId: "eve", toId: "bob", type: "request" });
+    expect(full.status).toBe(429);
+    expect(pending("bob")).toBe(MAILBOX_LIMITS.total);
+    expect(row("eve")!.pendingTo).toBeNull();
+
+    db.signalRows.length = 0; // bob's poll drains the mailbox
+    expect((await send({ fromId: "eve", toId: "bob", type: "request" })).status).toBe(200);
+  });
+
+  // A partner who never drains (kept on the map by re-joining instead of polling) must not be
+  // able to stop the other side from hanging up: a refused `end` would leave them busy.
+  it("a full mailbox still takes end and decline, so nobody is stuck busy", async () => {
+    seed("mallory");
+    seed("bob");
+    for (let k = 0; k < MAILBOX_LIMITS.total / MAILBOX_LIMITS.perSender; k++) {
+      seed(`s${k}`);
+      const n = MAILBOX_LIMITS.perSender - (k === 0 ? 1 : 0); // fill to one short of the total
+      for (let i = 0; i < n; i++) await send({ fromId: `s${k}`, toId: "mallory", type: "request" });
+    }
+    await send({ fromId: "mallory", toId: "bob", type: "request" });
+    expect((await send({ fromId: "bob", toId: "mallory", type: "accept" })).status).toBe(200);
+    expect(pending("mallory")).toBe(MAILBOX_LIMITS.total);
+
+    expect((await send({ fromId: "bob", toId: "mallory", type: "end" })).status).toBe(200);
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+  });
+
+  it("end and decline never store a client payload, so skipping the cap can't flood", async () => {
+    seed("alice");
+    seed("bob");
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+    await send({ fromId: "bob", toId: "alice", type: "decline", payload: "x".repeat(64 * 1024) });
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+    await send({ fromId: "alice", toId: "bob", type: "end", payload: "x".repeat(64 * 1024) });
+
+    const teardown = db.signalRows.filter((s) => s.type === "end" || s.type === "decline");
+    expect(teardown).toHaveLength(2);
+    expect(teardown.every((s) => s.payload === null)).toBe(true);
   });
 });

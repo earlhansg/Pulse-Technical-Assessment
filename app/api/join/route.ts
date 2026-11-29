@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { applyPrivacyOffset, isValidLatLng } from "@/lib/geo";
+import { clientKey, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller, hashToken, newToken } from "@/lib/session";
 
 export const runtime = "nodejs";
@@ -21,6 +22,11 @@ export const dynamic = "force-dynamic";
 // sample each time, and averaging samples converges on the real location.
 // Restore adds no new power: a client can already place a dot anywhere.
 export async function POST(request: NextRequest) {
+  // Limited per client IP (#9), since a caller without a session has nothing else to be counted
+  // by: otherwise one client can fill the map with fake dots.
+  const limit = await rateLimit("join", clientKey(request));
+  if (!limit.ok) return tooManyRequests(limit.retryAfterS);
+
   let body: unknown;
   try {
     body = await request.json();

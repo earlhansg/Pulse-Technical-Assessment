@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { STALE_MS, SIGNAL_TTL_MS } from "@/lib/presence";
+import { rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
 import type { PollResponse } from "@/lib/types";
 
@@ -18,6 +19,10 @@ export async function GET(request: NextRequest) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
   const id = caller.id;
+  // Before any write (#9): a refused poll doesn't heartbeat or drain. The limit is well above
+  // the client's cadence, so only a looping script reaches it.
+  const limit = await rateLimit("poll", id);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterS);
 
   const now = Date.now();
   const staleCutoff = new Date(now - STALE_MS);
@@ -70,6 +75,8 @@ export async function GET(request: NextRequest) {
     }
   }
   await prisma.signal.deleteMany({ where: { createdAt: { lt: signalCutoff } } });
+  // Rate counters whose window is over (#9), so the table never holds more than a minute's worth.
+  await prisma.rateLimit.deleteMany({ where: { expiresAt: { lt: new Date(now) } } });
 
   // 3) Online peers, excluding self.
   const peers = await prisma.presence.findMany({

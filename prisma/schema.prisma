@@ -43,3 +43,14 @@ model Signal {
 
   @@index([toId])
 }
+
+model RateLimit {
+  // One fixed-window counter per route, caller and window (#9), e.g. "signal:<handle>:<window>".
+  // A join is keyed by a SHA-256 of the client IP, never the raw IP. Rows are reaped by
+  // /api/poll once the window is over, so the table holds at most about a minute of counters.
+  key       String   @id
+  count     Int
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { POLL_INTERVAL_MS, STALE_MS } from "@/lib/presence";
+import { RATE_LIMITS, RATE_WINDOW_MS } from "@/lib/rate-limit";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
 import { authAs, tokenHashFor } from "@/lib/testing/tokens";
 import type { PollResponse } from "@/lib/types";
@@ -216,5 +217,50 @@ describe("GET /api/poll", () => {
     );
     expect(withHandle.status).toBe(401);
     expect(db.presenceRows.find((r) => r.id === "bob")!.lastSeen.getTime()).toBe(T0);
+  });
+});
+
+describe("GET /api/poll rate limit (#9)", () => {
+  beforeEach(() => {
+    db.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0); // T0 starts a rate window
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("past the limit a poll gets 429 and writes nothing: no heartbeat, no drain", async () => {
+    seed("alice");
+    for (let i = 0; i < RATE_LIMITS.poll; i++) await pollAs("alice");
+    vi.setSystemTime(T0 + 1_000);
+    db.signalRows.push({ id: "s1", fromId: "bob", toId: "alice", type: "request", payload: null, createdAt: new Date() });
+
+    const res = await pollRaw("alice");
+
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("59");
+    expect(db.presenceRows[0].lastSeen.getTime()).toBe(T0);
+    expect(db.signalRows).toHaveLength(1);
+  });
+
+  it("the next window serves polls again", async () => {
+    seed("alice");
+    for (let i = 0; i <= RATE_LIMITS.poll; i++) await pollRaw("alice");
+
+    vi.setSystemTime(T0 + RATE_WINDOW_MS);
+    expect((await pollRaw("alice")).status).toBe(200);
+  });
+
+  it("the sweep reaps counters whose window is over, and keeps live ones", async () => {
+    db.rateLimitRows.push(
+      { key: "join:old", count: 30, expiresAt: new Date(T0 - 1) },
+      { key: "join:live", count: 1, expiresAt: new Date(T0 + RATE_WINDOW_MS) },
+    );
+    seed("alice");
+
+    await pollAs("alice");
+
+    const keys = db.rateLimitRows.map((r) => r.key);
+    expect(keys).not.toContain("join:old");
+    expect(keys).toContain("join:live");
   });
 });

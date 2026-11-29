@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { RATE_LIMITS } from "@/lib/rate-limit";
 import { hashToken } from "@/lib/session";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
 import { POST } from "./route";
@@ -104,5 +105,47 @@ describe("POST /api/join", () => {
     const { status } = await join({ lat: 91, lng: 0, restore: true });
     expect(status).toBe(400);
     expect(db.presenceRows).toHaveLength(0);
+  });
+});
+
+describe("POST /api/join rate limit (#9)", () => {
+  const T0 = new Date("2026-11-29T12:00:00Z").getTime();
+
+  beforeEach(() => {
+    db.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const joinFrom = (ip: string) =>
+    POST(
+      new NextRequest("http://localhost/api/join", {
+        method: "POST",
+        body: JSON.stringify(RAW),
+        headers: { "content-type": "application/json", "x-real-ip": ip },
+      }),
+    );
+
+  it("one IP past the limit gets 429 and creates no dot, while another IP still joins", async () => {
+    for (let i = 0; i < RATE_LIMITS.join; i++) {
+      expect((await joinFrom("203.0.113.7")).status).toBe(200);
+    }
+    expect(db.presenceRows).toHaveLength(RATE_LIMITS.join);
+
+    const refused = await joinFrom("203.0.113.7");
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(db.presenceRows).toHaveLength(RATE_LIMITS.join);
+
+    expect((await joinFrom("198.51.100.4")).status).toBe(200);
+    expect(db.presenceRows).toHaveLength(RATE_LIMITS.join + 1);
+  });
+
+  it("never stores the raw IP", async () => {
+    await joinFrom("203.0.113.7");
+
+    expect(db.rateLimitRows).toHaveLength(1);
+    expect(JSON.stringify(db.rateLimitRows)).not.toContain("203.0.113.7");
   });
 });

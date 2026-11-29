@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { POLL_INTERVAL_MS } from "@/lib/presence";
+import { MAILBOX_LIMITS, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
 import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
 
@@ -29,6 +31,9 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
   const fromId = caller.id;
+  // Before any write (#9), so a refused signal stores nothing and moves no flag.
+  const limit = await rateLimit("signal", fromId);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterS);
 
   let body: unknown;
   try {
@@ -59,12 +64,31 @@ export async function POST(request: NextRequest) {
   }
 
   const signalType = type as SignalType;
-  const payloadStr = typeof payload === "string" ? payload : null;
+  // Teardown always gets through the mailbox cap below, or a partner who never drains could stop
+  // the other side from hanging up and leave them busy. It carries nothing from the client (the
+  // "offline" reason on a decline is only ever set by the server), so skipping the cap can't
+  // reopen the flood: each one is a small row, and the rate limit still applies.
+  const teardown = signalType === "end" || signalType === "decline";
+  const payloadStr = typeof payload === "string" && !teardown ? payload : null;
 
   const target = await prisma.presence.findUnique({
     where: { id: toId },
     select: { id: true, busy: true, partnerId: true, pendingTo: true },
   });
+
+  // Cap what waits in the recipient's mailbox (#9), before any write: the rate limit alone still
+  // lets a partner queue 120 × 64 KB a minute for someone who isn't draining it. Per sender, so
+  // one sender can't shut others out, and in total. Count-then-insert can overshoot by a few under
+  // concurrent calls, which is fine for an abuse cap.
+  if (!teardown) {
+    const [fromSender, total] = await Promise.all([
+      prisma.signal.count({ where: { toId, fromId } }),
+      prisma.signal.count({ where: { toId } }),
+    ]);
+    if (fromSender >= MAILBOX_LIMITS.perSender || total >= MAILBOX_LIMITS.total) {
+      return tooManyRequests(Math.ceil(POLL_INTERVAL_MS / 1000), "mailbox full");
+    }
+  }
 
   // Enforce "one active connection at a time": if the target is already busy,
   // auto-decline the request instead of delivering it. A delivered request is
