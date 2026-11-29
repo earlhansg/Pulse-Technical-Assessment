@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
+import { REQUEST_TTL_MS } from "@/lib/presence";
 import { MAILBOX_LIMITS, RATE_LIMITS } from "@/lib/rate-limit";
 import { authAs, tokenHashFor } from "@/lib/testing/tokens";
 import { DECLINE_OFFLINE } from "@/lib/types";
@@ -15,7 +16,7 @@ vi.mock("@/lib/prisma", async () => {
 const db = prisma as unknown as FakePrisma;
 
 function seed(id: string, busy = false) {
-  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, pendingTo: null, lastSeen: new Date() });
+  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, pendingTo: null, pendingSince: null, lastSeen: new Date() });
 }
 
 function post(body: Record<string, unknown>, headers: Record<string, string> = {}) {
@@ -538,7 +539,7 @@ describe("POST /api/signal round trips (#12)", () => {
   it("offer, answer and ice take 3 database round trips, accept 4", async () => {
     seed("alice");
     seed("bob");
-    db.presenceRows.find((r) => r.id === "alice")!.pendingTo = "bob";
+    Object.assign(db.presenceRows.find((r) => r.id === "alice")!, { pendingTo: "bob", pendingSince: new Date() });
 
     db.rounds = 0;
     expect((await send({ fromId: "bob", toId: "alice", type: "accept" })).status).toBe(200);
@@ -660,5 +661,104 @@ describe("POST /api/signal mailbox cap (#9)", () => {
     const teardown = db.signalRows.filter((s) => s.type === "end" || s.type === "decline");
     expect(teardown).toHaveLength(2);
     expect(teardown.every((s) => s.payload === null)).toBe(true);
+  });
+});
+
+describe("POST /api/signal request expiry (#26)", () => {
+  const T0 = new Date("2026-11-30T12:00:00Z").getTime();
+
+  beforeEach(() => {
+    db.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    seed("alice");
+    seed("bob");
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const row = (id: string) => db.presenceRows.find((r) => r.id === id)!;
+  // Alice asks Bob at T0; the clock then moves on by `ms`, with no cancel ever arriving.
+  const requestThenWait = async (ms: number) => {
+    expect((await send({ fromId: "alice", toId: "bob", type: "request" })).status).toBe(200);
+    db.signalRows.length = 0; // Bob's client drained the request
+    vi.setSystemTime(T0 + ms);
+  };
+
+  it("a request records when it was made", async () => {
+    await requestThenWait(0);
+
+    expect(row("alice")).toMatchObject({ pendingTo: "bob", pendingSince: new Date(T0) });
+  });
+
+  it("past the TTL the requester's offer and ice get 403 and store nothing", async () => {
+    await requestThenWait(REQUEST_TTL_MS);
+
+    for (const type of ["offer", "ice"]) {
+      const res = await send({ fromId: "alice", toId: "bob", type, payload: "x" });
+      expect([type, res.status]).toEqual([type, 403]);
+    }
+    expect(db.signalRows).toEqual([]);
+  });
+
+  it("past the TTL the target's accept gets 403, marks nobody busy and stores nothing", async () => {
+    await requestThenWait(REQUEST_TTL_MS);
+
+    const res = await send({ fromId: "bob", toId: "alice", type: "accept", payload: "answer" });
+
+    expect(res.status).toBe(403);
+    expect(db.signalRows).toEqual([]);
+    expect(row("alice")).toMatchObject({ busy: false, partnerId: null });
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+  });
+
+  it("just under the TTL the early offer and the accept with its answer go through as before", async () => {
+    await requestThenWait(REQUEST_TTL_MS - 1);
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(200);
+    expect((await send({ fromId: "alice", toId: "bob", type: "ice", payload: "x" })).status).toBe(200);
+    expect((await send({ fromId: "bob", toId: "alice", type: "accept", payload: "answer" })).status).toBe(200);
+
+    expect(db.signalRows.map((s) => s.type)).toEqual(["offer", "ice", "accept"]);
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob", pendingTo: null, pendingSince: null });
+    expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
+  });
+
+  it("past the TTL the requester's late cancel and the target's decline still get through and clear it", async () => {
+    await requestThenWait(REQUEST_TTL_MS);
+    expect((await send({ fromId: "alice", toId: "bob", type: "end" })).status).toBe(200);
+    expect(row("alice")).toMatchObject({ pendingTo: null, pendingSince: null });
+
+    await requestThenWait(REQUEST_TTL_MS * 2);
+    expect((await send({ fromId: "bob", toId: "alice", type: "decline" })).status).toBe(200);
+    expect(row("alice")).toMatchObject({ pendingTo: null, pendingSince: null });
+  });
+
+  it("a pair accepted in time is freed by end or decline after their request would have expired", async () => {
+    await requestThenWait(1_000);
+    expect((await send({ fromId: "bob", toId: "alice", type: "accept" })).status).toBe(200);
+    vi.setSystemTime(T0 + REQUEST_TTL_MS * 3);
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(200);
+    expect((await send({ fromId: "bob", toId: "alice", type: "decline" })).status).toBe(200);
+    expect(row("alice")).toMatchObject({ busy: false, partnerId: null });
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+  });
+
+  it("a request with no time (made before the column existed) counts as lapsed", async () => {
+    Object.assign(row("alice"), { pendingTo: "bob", pendingSince: null });
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(403);
+    expect((await send({ fromId: "bob", toId: "alice", type: "accept" })).status).toBe(403);
+    expect((await send({ fromId: "bob", toId: "alice", type: "decline" })).status).toBe(200);
+    expect(row("alice")).toMatchObject({ pendingTo: null, busy: false });
+    expect(row("bob")).toMatchObject({ busy: false });
+  });
+
+  it("asking again after a request expired opens the gate again", async () => {
+    await requestThenWait(REQUEST_TTL_MS);
+    expect((await send({ fromId: "alice", toId: "bob", type: "request" })).status).toBe(200);
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(200);
+    expect(row("alice").pendingSince).toEqual(new Date(T0 + REQUEST_TTL_MS));
   });
 });

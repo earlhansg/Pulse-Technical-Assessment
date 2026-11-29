@@ -8,7 +8,7 @@ import ChatPanel, { type ChatMessage } from "./components/ChatPanel";
 import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
-import { nextPollDelay, shouldRejoin } from "@/lib/presence";
+import { REQUEST_TIMEOUT_MS, nextPollDelay, shouldRejoin } from "@/lib/presence";
 import { EarlySignals } from "@/lib/handshake";
 import { createPollLoop } from "@/lib/poll-loop";
 import {
@@ -26,8 +26,6 @@ type Conn =
   | { kind: "connected"; peerId: string };
 
 type VideoState = "none" | "requesting" | "incoming" | "active";
-
-const REQUEST_TIMEOUT_MS = 30_000;
 
 export default function Home() {
   const [phase, setPhase] = useState<"gate" | "live">("gate");

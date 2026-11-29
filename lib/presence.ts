@@ -6,6 +6,14 @@ export const STALE_MS = 15_000;
 // Orphan signals (mailbox messages never drained) are cleaned up after this.
 export const SIGNAL_TTL_MS = 60_000;
 
+// How long a requester waits for an answer before its client gives up and cancels.
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+// How long the server keeps honouring a request (#26). The cancel can be lost (a crash, a dropped
+// network) while the requester stays online, so the request must also lapse on its own. A little
+// longer than the client's timeout, so a request the client still waits on is never cut short.
+export const REQUEST_TTL_MS = REQUEST_TIMEOUT_MS + 5_000;
+
 // Client poll interval. Kept here so client + server reason about the same cadence.
 export const POLL_INTERVAL_MS = 1_500;
 

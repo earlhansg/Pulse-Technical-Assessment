@@ -21,6 +21,7 @@ function seed(id: string, partnerId: string | null = null) {
     busy: partnerId !== null,
     partnerId,
     pendingTo: null,
+    pendingSince: null,
     lastSeen: new Date(),
   });
 }
