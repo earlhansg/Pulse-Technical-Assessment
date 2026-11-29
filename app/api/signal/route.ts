@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { POLL_INTERVAL_MS, REQUEST_TTL_MS } from "@/lib/presence";
 import { MAILBOX_LIMITS, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
-import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
+import { OFFLINE_REASON, type SignalType } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -78,7 +78,7 @@ export async function POST(request: NextRequest) {
   if (signalType === "request") {
     if (!target) {
       // Target went offline — tell the initiator it was declined, and why.
-      await sendDecline(toId, fromId, DECLINE_OFFLINE);
+      await sendDecline(toId, fromId, OFFLINE_REASON);
       return Response.json({ ok: true, autoDeclined: true });
     }
     if (target.busy) {

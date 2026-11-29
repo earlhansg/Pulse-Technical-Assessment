@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
 import { tokenFor, tokenHashFor } from "@/lib/testing/tokens";
+import { OFFLINE_REASON } from "@/lib/types";
 import { POST } from "./route";
 
 vi.mock("@/lib/prisma", async () => {
@@ -76,7 +77,7 @@ describe("POST /api/leave", () => {
 
     // The leaver's pending signals are gone, and the end is the only thing left for bob.
     expect(db.signalRows).toEqual([
-      expect.objectContaining({ fromId: "alice", toId: "bob", type: "end", payload: null }),
+      expect.objectContaining({ fromId: "alice", toId: "bob", type: "end", payload: OFFLINE_REASON }),
     ]);
     expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
   });
@@ -104,6 +105,47 @@ describe("POST /api/leave", () => {
     expect(db.presenceRows.map((r) => r.id)).toEqual(["alice", "bob"]);
     expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
     expect(db.signalRows).toEqual([]);
+  });
+
+  // #16: a request is recorded only on the requester's row (pendingTo), so leave must look there.
+  it("leaving with a request out tells its target, as offline", async () => {
+    seed("alice");
+    seed("bob");
+    Object.assign(row("alice")!, { pendingTo: "bob", pendingSince: new Date() });
+
+    await leave("alice");
+
+    expect(db.signalRows).toEqual([
+      expect.objectContaining({ fromId: "alice", toId: "bob", type: "end", payload: OFFLINE_REASON }),
+    ]);
+  });
+
+  it("leaving while someone waits on a request to you declines it as offline", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    Object.assign(row("bob")!, { pendingTo: "alice", pendingSince: new Date() });
+    Object.assign(row("carol")!, { pendingTo: "dave", pendingSince: new Date() }); // unrelated
+
+    await leave("alice");
+
+    expect(db.signalRows).toEqual([
+      expect.objectContaining({ fromId: "alice", toId: "bob", type: "decline", payload: OFFLINE_REASON }),
+    ]);
+  });
+
+  // #16 (AC3): bob accepted, so alice's request became a chat, then bob left before alice polled.
+  it("an accepter who leaves before the requester polls leaves them one offline end, no accept", async () => {
+    seed("alice", "bob");
+    seed("bob", "alice");
+    await db.signal.create({ data: { fromId: "bob", toId: "alice", type: "accept", payload: "answer" } });
+
+    await leave("bob");
+
+    expect(db.signalRows).toEqual([
+      expect.objectContaining({ fromId: "bob", toId: "alice", type: "end", payload: OFFLINE_REASON }),
+    ]);
+    expect(row("alice")).toMatchObject({ busy: false, partnerId: null });
   });
 
   it("rejects a leave without a token", async () => {

@@ -5,7 +5,7 @@ import { POLL_INTERVAL_MS, STALE_MS } from "@/lib/presence";
 import { RATE_LIMITS, RATE_WINDOW_MS } from "@/lib/rate-limit";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
 import { authAs, tokenHashFor } from "@/lib/testing/tokens";
-import type { PollResponse } from "@/lib/types";
+import { OFFLINE_REASON, type PollResponse } from "@/lib/types";
 import { GET } from "./route";
 
 vi.mock("@/lib/prisma", async () => {
@@ -155,17 +155,73 @@ describe("GET /api/poll", () => {
     const aliceSignals = (await pollAs("alice")).signals;
 
     expect(aliceSignals).toEqual([
-      expect.objectContaining({ fromId: "bob", toId: "alice", type: "end" }),
+      expect.objectContaining({ fromId: "bob", toId: "alice", type: "end", payload: OFFLINE_REASON }),
     ]);
     expect((await pollAs("carol")).signals).toEqual([]);
     expect((await pollAs("dave")).signals).toEqual([]);
   });
 
+  // #16: a crashed requester sends no leave, so the reaper must close the target's prompt.
+  it("tells the target of a reaped user's request, as offline", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    Object.assign(db.presenceRows[1], { pendingTo: "alice", pendingSince: new Date(T0) }); // bob dies
+
+    vi.setSystemTime(T0 + STALE_MS / 2);
+    await pollAs("alice");
+    await pollAs("carol");
+    vi.setSystemTime(T0 + STALE_MS + 1);
+    const aliceSignals = (await pollAs("alice")).signals;
+
+    expect(aliceSignals).toEqual([
+      expect.objectContaining({ fromId: "bob", toId: "alice", type: "end", payload: OFFLINE_REASON }),
+    ]);
+    expect((await pollAs("carol")).signals).toEqual([]);
+  });
+
+  it("declines, as offline, a request to a reaped user", async () => {
+    seed("alice");
+    seed("bob");
+    Object.assign(db.presenceRows[0], { pendingTo: "bob", pendingSince: new Date(T0) }); // bob dies
+
+    vi.setSystemTime(T0 + STALE_MS / 2);
+    await pollAs("alice");
+    vi.setSystemTime(T0 + STALE_MS + 1);
+
+    expect((await pollAs("alice")).signals).toEqual([
+      expect.objectContaining({ fromId: "bob", toId: "alice", type: "decline", payload: OFFLINE_REASON }),
+    ]);
+  });
+
+  it("tells nobody about a request between two users reaped together, but tells a live target", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    seed("dave");
+    Object.assign(db.presenceRows[1], { pendingTo: "carol", pendingSince: new Date(T0) }); // bob → carol
+    Object.assign(db.presenceRows[2], { pendingTo: "bob", pendingSince: new Date(T0) }); // carol → bob
+    Object.assign(db.presenceRows[3], { pendingTo: "alice", pendingSince: new Date(T0) }); // dave → alice
+
+    vi.setSystemTime(T0 + STALE_MS / 2);
+    await pollAs("alice"); // bob, carol and dave all die
+    vi.setSystemTime(T0 + STALE_MS + 1);
+
+    expect((await pollAs("alice")).signals).toEqual([
+      expect.objectContaining({ fromId: "dave", toId: "alice", type: "end", payload: OFFLINE_REASON }),
+    ]);
+    expect(db.signalRows).toEqual([]);
+  });
+
   it("spares a user who heartbeats between the reaper's read and its delete", async () => {
     seed("alice");
     seed("bob");
+    seed("carol");
     Object.assign(db.presenceRows[0], { busy: true, partnerId: "bob" });
     Object.assign(db.presenceRows[1], { busy: true, partnerId: "alice" });
+    // A request bob made, and one made to him: neither may be called off for a user who survived (#16).
+    Object.assign(db.presenceRows[2], { pendingTo: "bob", pendingSince: new Date(T0), lastSeen: new Date(T0 + STALE_MS) });
+    Object.assign(db.presenceRows[1], { pendingTo: "carol", pendingSince: new Date(T0) });
 
     vi.setSystemTime(T0 + STALE_MS + 1);
     // alice's reaper reads bob as stale, then bob's own poll lands before the delete.

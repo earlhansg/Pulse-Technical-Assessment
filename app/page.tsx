@@ -12,7 +12,7 @@ import { REQUEST_TIMEOUT_MS, nextPollDelay, shouldRejoin } from "@/lib/presence"
 import { EarlySignals } from "@/lib/handshake";
 import { createPollLoop } from "@/lib/poll-loop";
 import {
-  DECLINE_OFFLINE,
+  OFFLINE_REASON,
   type PeerDot,
   type SignalMsg,
   type SignalType,
@@ -317,7 +317,7 @@ export default function Home() {
         if (c.kind === "requesting" && c.peerId === sig.fromId) {
           if (requestTimer.current) clearTimeout(requestTimer.current);
           teardown(
-            sig.payload === DECLINE_OFFLINE
+            sig.payload === OFFLINE_REASON
               ? "They went offline."
               : "Request declined.",
           );
