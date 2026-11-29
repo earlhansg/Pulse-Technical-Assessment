@@ -21,7 +21,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | fixed | this commit (hash recorded with the verification) |
 | #8 | 3 | API trusts client-supplied session ids | fixed | `eb87f73` + this commit |
 | #9 | 3 | API has no rate limiting or abuse controls | fixed | `c3a2761` + this commit |
-| #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
+| #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | fixed | this commit |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
 
 ## Phase 1 — Make it run
@@ -87,7 +87,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 |:--|:--|:--|:--|
 | 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | fixed |
 | 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | fixed |
-| 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | open |
+| 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | fixed |
 
 <!-- For each fixed item: what was done, and what is left and why. -->
 
@@ -118,6 +118,14 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     - Two isolated `agent-browser` sessions (London, Paris) ran request → accept → chat both ways → video both ways → end. Every call got 200, none got 429, and both users were free afterwards.
     - 31 joins from one IP: 30 got 200, the 31st got 429 with `Retry-After`, and a join from another IP still got 200.
     - 100 polls fired at once on one session, within one window: exactly 90 got 200 and 10 got 429, so the counter stays exact under concurrency. 92 polls one after another never hit the limit: each takes over a second, so they spread across windows, the way a real client does.
+
+- **The starter shipped a Next.js with a critical advisory** (#10). Broken: `next` was pinned to `16.2.7`. Found: `npm audit` on `main` showed 25 advisories (1 critical, 13 high, 11 moderate). Three came through `next`: `next` itself (critical: proxy bypass, App Router DoS, Server Actions SSRF, response cache confusion), and the `postcss` and `sharp` it bundles (high). Pulse uses no proxy, no Server Actions and no custom server, so no exploit path was shown, and this was treated as hygiene before going live. Fixed:
+  - `next` and `eslint-config-next` pinned to `16.4.6`, the current stable release and not a major bump. Only `package.json` and the lockfile changed. The 16.2 → 16.4 docs and codemods add nothing this app has to change: the only new codemod (16.3) prepares Cache Components, which Pulse doesn't enable.
+  - After: 22 advisories (0 critical, 11 high, 11 moderate), and none of the critical or high ones comes through `next`. Runtime dependencies only (`--omit=dev`): 14 → 11.
+  - Still open, deferred: everything left reaches us through dev tooling, the build, or the Prisma CLI, never through code the app serves. The Prisma CLI's own tooling (`@prisma/dev`, `@prisma/config`) pulls in `hono`, `mysql2`, `effect`, `deepmerge-ts`, `valibot` and `fast-uri`. The lint tooling (`typescript-eslint`, `eslint`, `eslint-config-next`) pulls in `minimatch`, `brace-expansion`, `js-yaml`, `zod` and `browserslist`. One moderate does come through `next`: `baseline-browser-mapping` (a DoS on invalid input, used at build time to pick browser targets), which is in range and fixed by `npm audit fix`. `npm audit fix` clears all of these without a major bump, but it also moves the Prisma CLI and engines from 7.8.0 to 7.10.1. That's a separate change with its own checks, so it's kept out of this ticket.
+  - Verified: `npm run lint`, `npx tsc --noEmit`, `npm test` (117/117) and `npm run build` all pass on 16.4.6.
+  - Verified in two isolated `agent-browser` sessions (London, Paris) against the dev server on 16.4.6 and the real database. Both dots showed. Request → accept → chat both ways → video both ways → end ran with every call at 200, and both users were free afterwards.
+  - Seen during that check, not caused by the upgrade: connecting took about 26 s, and polls took about 2.5 s each (median, n=71). A bare `select 1` to the database took about 247 ms from here, and an ordinary poll makes 8 database calls one after another, two of them added by #9. That's about 2 s before Next does any work, which is #12's mechanism. On the first attempt the requester's 30 s timeout seems to have fired before the accept arrived. It sent the timeout `end` and then the late-accept `end`, and the two later attempts connected normally. A slower mailbox makes that race more likely, so it belongs to #12.
 
 ## Phase 4 — Make it better
 
