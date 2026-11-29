@@ -3,7 +3,7 @@
 // Signal mailbox message types.
 export type SignalType =
   | "request" // connection request (tap a dot)
-  | "accept" // recipient accepted
+  | "accept" // recipient accepted; payload: its answer to the offer that came with the request (#24), if any
   | "decline" // recipient declined (or auto-declined while busy)
   | "offer" // WebRTC SDP offer
   | "answer" // WebRTC SDP answer

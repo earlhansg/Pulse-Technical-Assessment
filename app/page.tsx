@@ -9,6 +9,8 @@ import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
 import { nextPollDelay, shouldRejoin } from "@/lib/presence";
+import { EarlySignals } from "@/lib/handshake";
+import { createPollLoop } from "@/lib/poll-loop";
 import {
   DECLINE_OFFLINE,
   type PeerDot,
@@ -59,6 +61,10 @@ export default function Home() {
   const peerRef = useRef<PeerSession | null>(null);
   const msgId = useRef(0);
   const requestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The offer and ICE that came with an incoming request, held until we accept (#24).
+  const [early] = useState(() => new EarlySignals());
+  // Polls now instead of waiting out the timer. Set by the poll loop while it runs.
+  const pollNowRef = useRef<() => void>(() => {});
 
   // Resolves false if the server refused it, or before the first join succeeded.
   function signal(toId: string, type: SignalType, payload?: string) {
@@ -79,6 +85,7 @@ export default function Home() {
     if (requestTimer.current) clearTimeout(requestTimer.current);
     peerRef.current?.close();
     peerRef.current = null;
+    early.expect(null);
     setLocalStream(null);
     setRemoteStream(null);
     setVideo("none");
@@ -87,7 +94,10 @@ export default function Home() {
     if (message) showNotice(message);
   }
 
-  function startPeer(peerId: string, initiator: boolean) {
+  // `ready` resolves once the server will take our WebRTC signaling to this peer: our request
+  // landed (requester), or our accept did (accepter). Until then what the session produces waits,
+  // and none of it is sent if that failed or the session was closed meanwhile (#24).
+  function startPeer(peerId: string, initiator: boolean, ready: Promise<boolean>) {
     // The connection dropped on its own (the stranger hung up, or the network failed). Send `end`
     // anyway: it frees both users on the server if the stranger's leave never arrived, and the
     // server refuses it for a pair that is already free. A late callback from an old session is
@@ -99,7 +109,9 @@ export default function Home() {
     };
     const ps: PeerSession = new PeerSession(initiator, {
       onSignal: (type: DescType, payload: string) => {
-        void signal(peerId, type, payload);
+        void ready.then((ok) => {
+          if (ok && peerRef.current === ps) void signal(peerId, type, payload);
+        });
       },
       onChat: (text) => addMessage(false, text),
       onControl: (ctrl) => handleControl(ctrl),
@@ -115,6 +127,7 @@ export default function Home() {
       },
     });
     peerRef.current = ps;
+    return ps;
   }
 
   function handleControl(ctrl: PeerControl) {
@@ -155,9 +168,13 @@ export default function Home() {
   function requestConnection(peerId: string) {
     if (connRef.current.kind !== "idle") return;
     setConn({ kind: "requesting", peerId });
+    // Our offer and ICE go out with the request (#24), so the target can answer the moment it
+    // accepts. They wait for the request to land, as the server allows them only along it.
+    const sent = signal(peerId, "request");
+    startPeer(peerId, true, sent);
     // Refused when our session is gone (reaped, re-join pending): don't sit on
     // "Requesting…" for the full timeout.
-    void signal(peerId, "request").then((ok) => {
+    void sent.then((ok) => {
       const c = connRef.current;
       if (!ok && c.kind === "requesting" && c.peerId === peerId) {
         teardown("Couldn't send the request. Try again in a moment.");
@@ -181,15 +198,34 @@ export default function Home() {
     teardown();
   }
 
-  function acceptIncoming() {
+  async function acceptIncoming() {
     if (connRef.current.kind !== "incoming") return;
     const peerId = connRef.current.peerId;
-    startPeer(peerId, false);
+    const { offer, ice } = early.take(peerId);
+    // Our answer and ICE (our addresses) go out only now. The answer rides in the accept itself,
+    // so the requester can connect from one poll (#24). Our ICE waits for the accept to land, as
+    // the server allows it only between partners.
+    let accepted: (ok: boolean) => void = () => {};
+    const ready = new Promise<boolean>((resolve) => (accepted = resolve));
+    const ps = startPeer(peerId, false, ready);
     setConn({ kind: "connecting", peerId });
+    // Don't wait out the 1.5 s idle timer: without an offer yet, it is in our mailbox.
+    pollNowRef.current();
+    for (const candidate of ice) void ps.handleSignal("ice", candidate);
+    // Without an offer (we accepted before it reached us), a plain accept: the offer arrives on
+    // its own, and its answer goes out like any other signal.
+    const answer = offer ? await ps.answerOffer(offer) : null;
+    if (peerRef.current !== ps) {
+      // We hung up while answering, before the accept went out: decline, or they'd wait it out.
+      accepted(false);
+      void signal(peerId, "decline");
+      return;
+    }
     // The server refuses an accept once the requester stopped waiting (cancel
     // or timeout, #8). Their `end` usually gets here first; if not, don't sit
     // on "Connecting…".
-    void signal(peerId, "accept").then((ok) => {
+    void signal(peerId, "accept", answer ?? undefined).then((ok) => {
+      accepted(ok);
       const c = connRef.current;
       if (!ok && c.kind === "connecting" && c.peerId === peerId) {
         teardown("They stopped waiting.");
@@ -200,6 +236,7 @@ export default function Home() {
   function declineIncoming() {
     if (connRef.current.kind !== "incoming") return;
     void signal(connRef.current.peerId, "decline");
+    early.expect(null);
     setConn({ kind: "idle" });
   }
 
@@ -252,6 +289,7 @@ export default function Home() {
       case "request": {
         if (connRef.current.kind === "idle") {
           setConn({ kind: "incoming", peerId: sig.fromId });
+          early.expect(sig.fromId);
         } else {
           void signal(sig.fromId, "decline");
         }
@@ -261,8 +299,13 @@ export default function Home() {
         const c = connRef.current;
         if (c.kind === "requesting" && c.peerId === sig.fromId) {
           if (requestTimer.current) clearTimeout(requestTimer.current);
-          startPeer(sig.fromId, true);
           setConn({ kind: "connecting", peerId: sig.fromId });
+          // Our session started with the request, so they had our offer. Their answer rides in
+          // the accept, unless they accepted before the offer reached them: then it comes on its
+          // own (#24). The payload is the stranger's, so a bad one is ignored.
+          if (sig.payload) {
+            void peerRef.current?.handleSignal("answer", sig.payload).catch(() => {});
+          }
         } else {
           // We stopped waiting (timed out or cancelled) while this accept was
           // in flight, so the server now holds us both busy as partners. End it
@@ -287,6 +330,12 @@ export default function Home() {
       case "answer":
       case "ice": {
         const c = connRef.current;
+        // Sent with a request we haven't answered yet (#24): held until we accept. Anything
+        // from anyone else is dropped there.
+        if (c.kind === "incoming") {
+          early.hold(sig.fromId, sig.type, sig.payload);
+          break;
+        }
         const peerId =
           c.kind === "connecting" || c.kind === "connected" ? c.peerId : null;
         if (peerRef.current && peerId === sig.fromId) {
@@ -305,8 +354,10 @@ export default function Home() {
             c.kind === "connected") &&
           c.peerId === sig.fromId
         ) {
-          if (c.kind === "incoming") setConn({ kind: "idle" });
-          else teardown("Stranger disconnected.");
+          if (c.kind === "incoming") {
+            early.expect(null);
+            setConn({ kind: "idle" });
+          } else teardown("Stranger disconnected.");
         }
         break;
       }
@@ -347,11 +398,8 @@ export default function Home() {
   useEffect(() => {
     if (phase !== "live") return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const tick = async () => {
-      const started = Date.now();
-      try {
+    const loop = createPollLoop(
+      async () => {
         // No token (the first join failed) or a session the server no longer
         // knows (null): keep the last peers on screen and re-join.
         const token = tokenRef.current;
@@ -362,18 +410,21 @@ export default function Home() {
           for (const s of data.signals) processSignalRef.current(s);
         }
         await rejoinIfReapedRef.current(data?.present ?? false);
-      } catch {}
+      },
       // Fast only while waiting on the other side's next step of a connection
       // (#12); idle, incoming and connected clients keep the normal cadence.
-      const kind = connRef.current.kind;
-      const handshaking = kind === "requesting" || kind === "connecting";
-      if (active) timer = setTimeout(tick, nextPollDelay(handshaking, Date.now() - started));
-    };
-    tick();
+      (elapsedMs) => {
+        const kind = connRef.current.kind;
+        return nextPollDelay(kind === "requesting" || kind === "connecting", elapsedMs);
+      },
+    );
+    pollNowRef.current = loop.kick;
+    loop.start();
 
     return () => {
       active = false;
-      if (timer) clearTimeout(timer);
+      loop.stop();
+      pollNowRef.current = () => {};
     };
   }, [phase]);
 
@@ -441,7 +492,7 @@ export default function Home() {
           title="A stranger wants to connect"
           acceptLabel="Accept"
           declineLabel="Decline"
-          onAccept={acceptIncoming}
+          onAccept={() => void acceptIncoming()}
           onDecline={declineIncoming}
         />
       )}
