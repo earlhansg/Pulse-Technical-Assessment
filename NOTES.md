@@ -19,7 +19,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | fixed | `30820aa` + the client fix after it |
 | #6 | 1 | Declining a stray request frees a user who is mid-call | fixed | `6fb3c97` |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | fixed | this commit (hash recorded with the verification) |
-| #8 | 3 | API trusts client-supplied session ids | open | — |
+| #8 | 3 | API trusts client-supplied session ids | fixed | `eb87f73` + this commit |
 | #9 | 3 | API has no rate limiting or abuse controls | open | — |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
@@ -85,11 +85,27 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 
 | Rank | Issue | Severity | Status |
 |:--|:--|:--|:--|
-| 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | open |
+| 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | fixed |
 | 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | open |
 | 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | open |
 
 <!-- For each fixed item: what was done, and what is left and why. -->
+
+- **Anyone who knew a user's id could act as them** (#8, ranked 1: it is the root of every other abuse). Broken: the session id was a `crypto.randomUUID()` the client picked (`app/page.tsx:27`), sent in every body and query, and `/api/poll` handed every user's id to everyone (`peers[].id`). Every route trusted the id it was given. Found: reading the routes, then running six abuses against the real route handlers with the in-memory Prisma stand-in: list everyone's id, drain a victim's mailbox (SDP/ICE included), forge a signal "from" them, move their dot, kick them off the map, and flip busy flags without being in the chat. All six reproduced. Fixed, in two steps:
+  - **Server-issued sessions.** `/api/join` now creates the session. It returns a random 256-bit token once, and stores only its SHA-256 (`Presence.tokenHash`, generated migration). Every route works out the caller from that token (`Authorization: Bearer`, or the leave beacon's body, since a beacon can't set headers) and ignores any id in the request. `Presence.id` is now a public handle the server generates, which peers see on the map and which grants nothing. The server sets `fromId` on every signal. A join without a live token always gets a new session, so joining "as" someone can't touch their dot.
+  - A reaped tab's token dies with its row, so its next poll gets 401 and the client re-joins. It keeps the dot it had (`restore: true`), so the #3 rule still holds: a re-join never draws a new offset.
+  - Tests: `lib/session.test.ts`, plus each abuse case as a regression test in `app/api/{poll,join,leave,signal}/route.test.ts`. Each failed before the fix and passes after it. The existing route tests now call as a user through a token (`lib/testing/tokens.ts`) instead of naming an id. One existing expectation changed meaning: a reaped caller now gets 401 instead of `present: false`.
+  - **Signals only between connected users.** Even with server-set senders, any joined user could still send `end`, `decline`, `accept` or WebRTC signaling to anyone. The server only remembered active chats (`partnerId`), and a request left no trace once it was delivered. `Presence.pendingTo` now records who each user has a request out to. `/api/signal` accepts `accept` only from the user who was asked, `offer`/`answer`/`ice` only between partners, and `decline`/`end` only along a pending request or a chat. Anything else gets 403 and writes nothing. Each allowance is a path the client really takes: the requester's cancel and 30 s timeout, the #6 auto-decline, and the `end` that answers a late accept. An accept that arrives after the requester gave up is now refused outright, so the accepter is never marked busy. Their client shows "They stopped waiting." if the requester's `end` hasn't already closed the prompt. Accepting someone also voids your own earlier request, in case its cancel was lost. A request refused because your session is gone (between a reap and the re-join) says so at once instead of waiting 30 s.
+  - Tests: `app/api/signal/route.test.ts` checks the full request → accept → offer/answer/ice → end flow, decline and cancel, a stranger's every signal type into someone else's chat, a stranger pairing two idle users, and a one-sided pair (from a late accept) that can end but not inject signaling. The abuse cases failed before the fix and pass after it. A mutation check of each rule turns at least one test red.
+  - Needs `npx prisma db push` (or `prisma migrate deploy`) before deploying: two generated migrations, `tokenHash` and `pendingTo`.
+  - Verified: an automated run with two isolated `agent-browser` sessions (London, Paris) against the dev server, after `db push`.
+    - Requests carried no id: poll was a bare `GET /api/poll` with the token in a header, and a peer entry held only the handle, the offset dot (about 1 km from Paris) and `busy`.
+    - Forged calls using B's real handle, from outside the app, were all refused: `poll?id=`, the handle as a bearer token, `leave {id}`, and a `signal` claiming `fromId` → 401/400. `join {id}` only created a separate new dot, and B stayed put.
+    - Request → accept → chat both ways → video both ways → end, with every signal accepted. Cancel cleared B's prompt, decline showed "Request declined.", and the 30 s timeout showed "No answer." and cleared B's prompt.
+    - A late accept after a cancel (B's polling blocked so it never saw the cancel) was refused with 403, B showed "They stopped waiting.", and nobody stayed busy.
+    - B closing its tab mid-chat (`pagehide`, beacon with the token in its body): A saw "Stranger disconnected." and B's dot left within ~3.5 s, not the reaper's 15 s.
+    - A's polling blocked for 20 s: A was reaped, came back with the notice under a new handle at the identical coordinates, and then connected to B normally.
+ and send requests (rate limits are #9). A request whose sender leaves still leaves a stale prompt (#16), which `pendingTo` now makes easy to fix.
 
 ## Phase 4 — Make it better
 
@@ -102,6 +118,8 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - **A reaped client re-joins automatically with the dot it already had** (#3). Every join picks a fresh random 1–3 km offset, and right now anyone can forge `/api/leave` for any id (#8). If a re-join drew a new offset, an attacker could kick a user every 30 s and average the dots: roughly 200 m of error after an hour, tens of metres after a day (found by the security review of this fix). Restoring the stored dot gives them nothing new to average. `restore` adds no new power, since a client can already put its dot anywhere. A 30 s cap still stops a client that keeps being kicked from hammering `/api/join`. #8 removes the forged leave itself.
 - **The server records who each busy user is talking to** (#4), rather than relying on the surviving client to notice its partner is gone and free itself. That client-only approach needed no schema change, but would have left the partner busy for ~16 s (until ICE fails) and depended on #5. With `partnerId`, every way a chat can end (end, leave, reap) frees exactly the right two rows, and `end` only frees users who are actually partnered with each other, so a stray or late `end` can't free a third party's call. `busy` stays as the flag the map reads. Every write sets both fields, so `busy` is true exactly when `partnerId` is set.
 - **A hang-up is announced by the server and detected by the browser** (#5). The server `end` written on leave and reap is the reliable path: it works whatever state the chat is in. The data-channel close is the fast path (under a second). To tell a hang-up from a network failure when the channel closes, the browser looks at the connection state. A stranger who hung up leaves it `connected`, while a lost network shows `disconnected` (~6 s) well before the channel times out. Residual risk: if a network failure ever closed the channel while the state still read `connected`, the message would say "Stranger disconnected." instead of the network one.
+
+- **The session secret is a bearer token held in the tab's memory, not an HttpOnly cookie** (#8). A cookie is shared by every tab in a browser profile, so two tabs would collapse into one user fighting over one row and one mailbox. Today each tab is its own anonymous user, and a reload starts a new one, which fits "nothing persists". The trade-off: script running in the page could read the token. Pulse renders no HTML from users (React escapes chat text, the map markers are built without `innerHTML`), so that needs an XSS bug first. A random token with a hash in the database, rather than a signed token, needs no new secret on Vercel.
 
 ## Assumptions
 

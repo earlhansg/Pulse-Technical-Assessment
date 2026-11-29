@@ -9,7 +9,12 @@ import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
 import { POLL_INTERVAL_MS, shouldRejoin } from "@/lib/presence";
-import { DECLINE_OFFLINE, type PeerDot, type SignalMsg } from "@/lib/types";
+import {
+  DECLINE_OFFLINE,
+  type PeerDot,
+  type SignalMsg,
+  type SignalType,
+} from "@/lib/types";
 
 type Conn =
   | { kind: "idle" }
@@ -24,7 +29,10 @@ const REQUEST_TIMEOUT_MS = 30_000;
 
 export default function Home() {
   const [phase, setPhase] = useState<"gate" | "live">("gate");
-  const [sessionId] = useState(() => crypto.randomUUID());
+  // The session secret /api/join issued (#8). In memory only, so each tab is its
+  // own anonymous user and a reload starts a new one. A ref, not state: it is
+  // read at send time and replaced by a re-join without a re-render.
+  const tokenRef = useRef<string | null>(null);
   const [peers, setPeers] = useState<PeerDot[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -52,6 +60,12 @@ export default function Home() {
   const msgId = useRef(0);
   const requestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Resolves false if the server refused it, or before the first join succeeded.
+  function signal(toId: string, type: SignalType, payload?: string) {
+    const token = tokenRef.current;
+    return token ? sendSignal(token, toId, type, payload) : Promise.resolve(false);
+  }
+
   function showNotice(text: string) {
     setNotice(text);
     window.setTimeout(() => setNotice(null), 3500);
@@ -75,16 +89,17 @@ export default function Home() {
 
   function startPeer(peerId: string, initiator: boolean) {
     // The connection dropped on its own (the stranger hung up, or the network failed). Send `end`
-    // anyway: it frees both users on the server if the stranger's leave never arrived, and it is
-    // a no-op for a pair that is already free. A late callback from an old session is ignored.
+    // anyway: it frees both users on the server if the stranger's leave never arrived, and the
+    // server refuses it for a pair that is already free. A late callback from an old session is
+    // ignored.
     const drop = (message: string) => {
       if (peerRef.current !== ps) return;
-      void sendSignal(sessionId, peerId, "end");
+      void signal(peerId, "end");
       teardown(message);
     };
     const ps: PeerSession = new PeerSession(initiator, {
       onSignal: (type: DescType, payload: string) => {
-        void sendSignal(sessionId, peerId, type, payload);
+        void signal(peerId, type, payload);
       },
       onChat: (text) => addMessage(false, text),
       onControl: (ctrl) => handleControl(ctrl),
@@ -140,13 +155,20 @@ export default function Home() {
   function requestConnection(peerId: string) {
     if (connRef.current.kind !== "idle") return;
     setConn({ kind: "requesting", peerId });
-    void sendSignal(sessionId, peerId, "request");
+    // Refused when our session is gone (reaped, re-join pending): don't sit on
+    // "Requesting…" for the full timeout.
+    void signal(peerId, "request").then((ok) => {
+      const c = connRef.current;
+      if (!ok && c.kind === "requesting" && c.peerId === peerId) {
+        teardown("Couldn't send the request. Try again in a moment.");
+      }
+    });
     requestTimer.current = setTimeout(() => {
       if (
         connRef.current.kind === "requesting" &&
         connRef.current.peerId === peerId
       ) {
-        void sendSignal(sessionId, peerId, "end");
+        void signal(peerId, "end");
         teardown("No answer.");
       }
     }, REQUEST_TIMEOUT_MS);
@@ -154,7 +176,7 @@ export default function Home() {
 
   function cancelRequest() {
     if (connRef.current.kind === "requesting") {
-      void sendSignal(sessionId, connRef.current.peerId, "end");
+      void signal(connRef.current.peerId, "end");
     }
     teardown();
   }
@@ -163,20 +185,28 @@ export default function Home() {
     if (connRef.current.kind !== "incoming") return;
     const peerId = connRef.current.peerId;
     startPeer(peerId, false);
-    void sendSignal(sessionId, peerId, "accept");
     setConn({ kind: "connecting", peerId });
+    // The server refuses an accept once the requester stopped waiting (cancel
+    // or timeout, #8). Their `end` usually gets here first; if not, don't sit
+    // on "Connecting…".
+    void signal(peerId, "accept").then((ok) => {
+      const c = connRef.current;
+      if (!ok && c.kind === "connecting" && c.peerId === peerId) {
+        teardown("They stopped waiting.");
+      }
+    });
   }
 
   function declineIncoming() {
     if (connRef.current.kind !== "incoming") return;
-    void sendSignal(sessionId, connRef.current.peerId, "decline");
+    void signal(connRef.current.peerId, "decline");
     setConn({ kind: "idle" });
   }
 
   function endConnection() {
     const c = connRef.current;
     if (c.kind === "connecting" || c.kind === "connected") {
-      void sendSignal(sessionId, c.peerId, "end");
+      void signal(c.peerId, "end");
     }
     teardown();
   }
@@ -223,7 +253,7 @@ export default function Home() {
         if (connRef.current.kind === "idle") {
           setConn({ kind: "incoming", peerId: sig.fromId });
         } else {
-          void sendSignal(sessionId, sig.fromId, "decline");
+          void signal(sig.fromId, "decline");
         }
         break;
       }
@@ -237,7 +267,7 @@ export default function Home() {
           // We stopped waiting (timed out or cancelled) while this accept was
           // in flight, so the server now holds us both busy as partners. End it
           // so both are freed and the accepter isn't left on "Connecting…".
-          void sendSignal(sessionId, sig.fromId, "end");
+          void signal(sig.fromId, "end");
         }
         break;
       }
@@ -302,9 +332,10 @@ export default function Home() {
     const coords = dot ?? myLocation;
     if (!coords) return;
     lastRejoinAt.current = now;
-    const stored = await join(sessionId, coords.lat, coords.lng, dot !== null);
+    const stored = await join(tokenRef.current, coords.lat, coords.lng, dot !== null);
     if (!stored) return;
-    myDot.current = stored;
+    tokenRef.current = stored.token;
+    myDot.current = { lat: stored.lat, lng: stored.lng };
     showNotice("You were offline for a moment and are back on the map.");
   }
 
@@ -314,17 +345,22 @@ export default function Home() {
   });
 
   useEffect(() => {
-    if (phase !== "live" || !sessionId) return;
+    if (phase !== "live") return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const tick = async () => {
       try {
-        const data = await poll(sessionId);
+        // No token (the first join failed) or a session the server no longer
+        // knows (null): keep the last peers on screen and re-join.
+        const token = tokenRef.current;
+        const data = token ? await poll(token) : null;
         if (!active) return;
-        setPeers(data.peers);
-        for (const s of data.signals) processSignalRef.current(s);
-        await rejoinIfReapedRef.current(data.present);
+        if (data) {
+          setPeers(data.peers);
+          for (const s of data.signals) processSignalRef.current(s);
+        }
+        await rejoinIfReapedRef.current(data?.present ?? false);
       } catch {}
       if (active) timer = setTimeout(tick, POLL_INTERVAL_MS);
     };
@@ -334,15 +370,15 @@ export default function Home() {
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [phase, sessionId]);
+  }, [phase]);
 
   useEffect(() => {
-    if (!sessionId || phase !== "live") return;
+    if (phase !== "live") return;
     // Close the peer first, so the stranger's data channel closes now and they see
     // "Stranger disconnected." at once, without waiting for the leave's `end` (#5).
     const onLeave = () => {
       peerRef.current?.close();
-      leave(sessionId);
+      if (tokenRef.current) leave(tokenRef.current);
     };
     window.addEventListener("pagehide", onLeave);
     window.addEventListener("beforeunload", onLeave);
@@ -350,11 +386,15 @@ export default function Home() {
       window.removeEventListener("pagehide", onLeave);
       window.removeEventListener("beforeunload", onLeave);
     };
-  }, [sessionId, phase]);
+  }, [phase]);
 
   async function handleReady(lat: number, lng: number) {
     setMyLocation({ lat, lng });
-    myDot.current = await join(sessionId, lat, lng);
+    const stored = await join(null, lat, lng);
+    if (stored) {
+      tokenRef.current = stored.token;
+      myDot.current = { lat: stored.lat, lng: stored.lng };
+    }
     setPhase("live");
   }
 

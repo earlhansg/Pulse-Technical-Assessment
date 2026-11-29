@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { bearerToken, findCaller } from "@/lib/session";
 import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -16,11 +17,19 @@ const VALID_TYPES: SignalType[] = [
 ];
 
 const MAX_PAYLOAD = 64 * 1024; // SDP/ICE are small; cap to be safe.
+const MAX_ID = 64; // handles are server-made UUIDs (36 chars)
 
-// POST /api/signal — body { fromId, toId, type, payload? }
+// POST /api/signal — body { toId, type, payload? }, `Authorization: Bearer <token>`.
 // Drops one message into the recipient's mailbox. Also manages the `busy`
-// flag so a user can only be in one connection at a time.
+// flag so a user can only be in one connection at a time. The sender is
+// whoever the token belongs to: a `fromId` in the body is ignored (#8).
 export async function POST(request: NextRequest) {
+  const caller = await findCaller(bearerToken(request));
+  if (!caller) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  }
+  const fromId = caller.id;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -28,13 +37,15 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "invalid body" }, { status: 400 });
   }
 
-  const { fromId, toId, type, payload } = (body ?? {}) as Record<
-    string,
-    unknown
-  >;
+  const { toId, type, payload } = (body ?? {}) as Record<string, unknown>;
 
-  if (typeof fromId !== "string" || typeof toId !== "string") {
-    return Response.json({ error: "invalid ids" }, { status: 400 });
+  if (
+    typeof toId !== "string" ||
+    toId.length === 0 ||
+    toId.length > MAX_ID ||
+    toId === fromId
+  ) {
+    return Response.json({ error: "invalid toId" }, { status: 400 });
   }
   if (typeof type !== "string" || !VALID_TYPES.includes(type as SignalType)) {
     return Response.json({ error: "invalid type" }, { status: 400 });
@@ -50,13 +61,15 @@ export async function POST(request: NextRequest) {
   const signalType = type as SignalType;
   const payloadStr = typeof payload === "string" ? payload : null;
 
+  const target = await prisma.presence.findUnique({
+    where: { id: toId },
+    select: { id: true, busy: true, partnerId: true, pendingTo: true },
+  });
+
   // Enforce "one active connection at a time": if the target is already busy,
-  // auto-decline the request instead of delivering it.
+  // auto-decline the request instead of delivering it. A delivered request is
+  // recorded as pending, which is what lets the target answer it.
   if (signalType === "request") {
-    const target = await prisma.presence.findUnique({
-      where: { id: toId },
-      select: { busy: true },
-    });
     if (!target) {
       // Target went offline — tell the initiator it was declined, and why.
       await sendDecline(toId, fromId, DECLINE_OFFLINE);
@@ -66,6 +79,33 @@ export async function POST(request: NextRequest) {
       await sendDecline(toId, fromId);
       return Response.json({ ok: true, autoDeclined: true });
     }
+    await prisma.presence.updateMany({
+      where: { id: fromId },
+      data: { pendingTo: toId },
+    });
+  } else if (!target || !connected(signalType, caller, target)) {
+    return Response.json({ error: "no connection" }, { status: 403 });
+  }
+
+  // The request this answers or cancels is settled, so it can't be answered again.
+  if (signalType === "accept" || signalType === "decline") {
+    await prisma.presence.updateMany({
+      where: { id: toId, pendingTo: fromId },
+      data: { pendingTo: null },
+    });
+  }
+  if (signalType === "accept") {
+    // An accepter is in a chat now, so a request they sent earlier is void even
+    // if its cancel was lost: that target must not be able to accept it later.
+    await prisma.presence.updateMany({
+      where: { id: fromId },
+      data: { pendingTo: null },
+    });
+  } else if (signalType === "end") {
+    await prisma.presence.updateMany({
+      where: { id: fromId, pendingTo: toId },
+      data: { pendingTo: null },
+    });
   }
 
   // Busy transitions. Each busy row records its partner, so the pair can be
@@ -107,6 +147,39 @@ export async function POST(request: NextRequest) {
   });
 
   return Response.json({ ok: true });
+}
+
+type Party = { id: string; partnerId: string | null; pendingTo: string | null };
+
+// Whether `from` may send `type` to `to` (#8): only along a pending request or
+// an active chat, so a third party can't end a chat, flip busy flags or inject
+// WebRTC signaling. Each allowance below is a path the client really takes.
+function connected(type: SignalType, from: Party, to: Party): boolean {
+  const theyAskedMe = to.pendingTo === from.id;
+  const iAskedThem = from.pendingTo === to.id;
+  const partners = from.partnerId === to.id && to.partnerId === from.id;
+  // One side is enough to end: a late accept can pair only the accepter (the
+  // requester was already in another chat), and its `end` must free them.
+  const eitherPartner = from.partnerId === to.id || to.partnerId === from.id;
+  switch (type) {
+    case "accept":
+      return theyAskedMe;
+    case "decline":
+      // Also a busy user's auto-decline of a request that slipped in (#6), and
+      // a decline between partners, which frees both.
+      return theyAskedMe || partners;
+    case "end":
+      // Hang up (including the answer to a stray accept, which paired us), or
+      // the requester's cancel / 30 s timeout. The target of a request answers
+      // it with `decline`, never `end`.
+      return eitherPartner || iAskedThem;
+    case "offer":
+    case "answer":
+    case "ice":
+      return partners;
+    default:
+      return false;
+  }
 }
 
 // Helper: deliver an auto-decline from `target` back to `initiator`.

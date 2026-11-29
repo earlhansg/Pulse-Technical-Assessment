@@ -10,6 +10,8 @@ export type SignalType =
   | "ice" // WebRTC ICE candidate
   | "end"; // hang up / leave the connection
 
+// Ids here are public handles: they name a user on the map and in signals, but
+// prove nothing. Only the session token identifies the caller (#8).
 export interface PeerDot {
   id: string;
   lat: number;
@@ -27,8 +29,9 @@ export interface SignalMsg {
 }
 
 export interface PollResponse {
-  // false when the server has no presence row for the caller (reaped after a
-  // pause, or removed by leave): the client must re-join to be visible again.
+  // false when the caller's row was reaped between the session lookup and the
+  // heartbeat. A session that is already gone gets 401 instead. Either way the
+  // client must re-join to be visible again.
   present: boolean;
   peers: PeerDot[];
   signals: SignalMsg[];

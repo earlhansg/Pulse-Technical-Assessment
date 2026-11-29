@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
+import { tokenFor, tokenHashFor } from "@/lib/testing/tokens";
 import { POST } from "./route";
 
 vi.mock("@/lib/prisma", async () => {
@@ -14,23 +15,28 @@ const db = prisma as unknown as FakePrisma;
 function seed(id: string, partnerId: string | null = null) {
   db.presenceRows.push({
     id,
+    tokenHash: tokenHashFor(id),
     lat: 51.5,
     lng: -0.1,
     busy: partnerId !== null,
     partnerId,
+    pendingTo: null,
     lastSeen: new Date(),
   });
 }
 
-function leave(id: string) {
+function postLeave(body: unknown) {
   // sendBeacon posts the JSON as text, which is what the route parses.
   return POST(
     new NextRequest("http://localhost/api/leave", {
       method: "POST",
-      body: JSON.stringify({ id }),
+      body: JSON.stringify(body),
     }),
   );
 }
+
+// A beacon can't set headers, so the session token rides in the body.
+const leave = (id: string) => postLeave({ token: tokenFor(id) });
 
 const row = (id: string) => db.presenceRows.find((r) => r.id === id);
 
@@ -81,5 +87,30 @@ describe("POST /api/leave", () => {
     await leave("alice");
 
     expect(db.signalRows).toEqual([]);
+  });
+
+  // Abuse case 5 (#8): knowing a user's id must not let anyone remove them from the map.
+  it.each([
+    ["the victim's id", { id: "bob" }],
+    ["the victim's id as the token", { token: "bob" }],
+    ["an unknown token", { token: tokenFor("mallory") }],
+  ])("a leave with %s removes nobody", async (_, body) => {
+    seed("alice", "bob");
+    seed("bob", "alice");
+
+    await postLeave(body);
+
+    expect(db.presenceRows.map((r) => r.id)).toEqual(["alice", "bob"]);
+    expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
+    expect(db.signalRows).toEqual([]);
+  });
+
+  it("rejects a leave without a token", async () => {
+    expect((await postLeave({})).status).toBe(400);
+    expect((await postLeave("not json")).status).toBe(400);
+  });
+
+  it("an unknown token is a harmless no-op, so a beacon after a reap doesn't error", async () => {
+    expect((await postLeave({ token: tokenFor("ghost") })).status).toBe(200);
   });
 });

@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { POLL_INTERVAL_MS, STALE_MS } from "@/lib/presence";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
+import { authAs, tokenHashFor } from "@/lib/testing/tokens";
 import type { PollResponse } from "@/lib/types";
 import { GET } from "./route";
 
@@ -15,11 +16,14 @@ const db = prisma as unknown as FakePrisma;
 const T0 = new Date("2026-11-29T12:00:00Z").getTime();
 
 function seed(id: string) {
-  db.presenceRows.push({ id, lat: 51.5, lng: -0.1, busy: false, partnerId: null, lastSeen: new Date(Date.now()) });
+  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy: false, partnerId: null, pendingTo: null, lastSeen: new Date(Date.now()) });
 }
 
+const pollRaw = (id: string, query = "") =>
+  GET(new NextRequest(`http://localhost/api/poll${query}`, { headers: authAs(id) }));
+
 async function pollAs(id: string): Promise<PollResponse> {
-  const res = await GET(new NextRequest(`http://localhost/api/poll?id=${id}`));
+  const res = await pollRaw(id);
   expect(res.status).toBe(200);
   return res.json();
 }
@@ -74,24 +78,26 @@ describe("GET /api/poll", () => {
     expect(lastSeen("bob")).toBe(T0);
   });
 
-  it("reports present:false once the caller has been reaped, true otherwise", async () => {
+  // A reaped row takes its token hash with it, so the caller's token no longer proves anything:
+  // the poll is refused (401) and the client re-joins (#8; it was `present: false` before).
+  it("refuses a caller once they have been reaped, and reports present:true otherwise", async () => {
     seed("alice");
     seed("bob");
     expect((await pollAs("alice")).present).toBe(true);
 
     // alice was reaped (or kicked) while other users are still online
     db.presenceRows.splice(db.presenceRows.findIndex((r) => r.id === "alice"), 1);
-    expect((await pollAs("alice")).present).toBe(false);
+    expect((await pollRaw("alice")).status).toBe(401);
   });
 
-  it("a caller reaped by someone else's poll gets present:false on its next poll", async () => {
+  it("a caller reaped by someone else's poll is refused on its next poll", async () => {
     seed("alice");
     seed("bob");
 
     vi.setSystemTime(T0 + STALE_MS + 1);
     await pollAs("alice"); // reaps bob, who paused for longer than STALE_MS
 
-    expect((await pollAs("bob")).present).toBe(false);
+    expect((await pollRaw("bob")).status).toBe(401);
   });
 
   // The heartbeat runs before the reaper, so a late caller whose row nobody has reaped yet is
@@ -177,8 +183,38 @@ describe("GET /api/poll", () => {
     expect(db.signalRows).toEqual([]);
   });
 
-  it("rejects a poll without an id", async () => {
+  it("rejects a poll without a session token", async () => {
     const res = await GET(new NextRequest("http://localhost/api/poll"));
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(401);
+  });
+
+  // Abuse case 2 (#8): knowing a user's id must not let anyone read or drain their mailbox.
+  it("a victim's id in the query reads nothing, with or without someone else's token", async () => {
+    seed("bob");
+    seed("mallory");
+    db.signalRows.push({ id: "s1", fromId: "alice", toId: "bob", type: "request", payload: null, createdAt: new Date() });
+
+    const anon = await GET(new NextRequest("http://localhost/api/poll?id=bob"));
+    expect(anon.status).toBe(401);
+    const asMallory: PollResponse = await (await pollRaw("mallory", "?id=bob")).json();
+    expect(asMallory.signals).toEqual([]);
+
+    expect(db.signalRows).toHaveLength(1);
+    expect((await pollAs("bob")).signals).toEqual([expect.objectContaining({ id: "s1", toId: "bob" })]);
+  });
+
+  // Abuse case 1 (#8): every client sees every peer's id, so the id must grant nothing.
+  it("peers carry only a public handle and the dot, and a handle used as a token is refused", async () => {
+    seed("alice");
+    seed("bob");
+
+    const { peers } = await pollAs("alice");
+    expect(peers).toEqual([{ id: "bob", lat: 51.5, lng: -0.1, busy: false }]);
+
+    const withHandle = await GET(
+      new NextRequest("http://localhost/api/poll", { headers: { authorization: `Bearer ${peers[0].id}` } }),
+    );
+    expect(withHandle.status).toBe(401);
+    expect(db.presenceRows.find((r) => r.id === "bob")!.lastSeen.getTime()).toBe(T0);
   });
 });

@@ -7,10 +7,12 @@ type Where = Record<string, unknown>;
 
 export interface PresenceRow {
   id: string;
+  tokenHash: string | null;
   lat: number;
   lng: number;
   busy: boolean;
   partnerId: string | null;
+  pendingTo: string | null;
   lastSeen: Date;
 }
 
@@ -78,24 +80,23 @@ export function createFakePrisma() {
       async findMany({ where }: { where?: Where } = {}) {
         return presenceRows.filter((r) => matches(r, where)).map((r) => ({ ...r }));
       },
-      async findUnique({ where }: { where: { id: string } }) {
-        const row = presenceRows.find((r) => r.id === where.id);
+      // Each call names one unique field (`id` or `tokenHash`).
+      async findUnique({ where }: { where: { id: string } | { tokenHash: string } }) {
+        const row = presenceRows.find((r) => matches(r, where));
         return row ? { ...row } : null;
       },
-      async upsert({
-        where,
-        create,
-        update,
+      async create({
+        data,
       }: {
-        where: { id: string };
-        create: Omit<PresenceRow, "partnerId"> & { partnerId?: string | null };
-        update: Partial<PresenceRow>;
+        data: Omit<PresenceRow, "partnerId" | "pendingTo"> & Partial<Pick<PresenceRow, "partnerId" | "pendingTo">>;
       }) {
-        const row = presenceRows.find((r) => r.id === where.id);
-        if (row) return Object.assign(row, update);
-        const created = { partnerId: null, ...create };
+        // Mirrors the primary key and the unique index on tokenHash.
+        if (presenceRows.some((r) => r.id === data.id || (data.tokenHash !== null && r.tokenHash === data.tokenHash))) {
+          throw new Error("Unique constraint failed on Presence");
+        }
+        const created = { partnerId: null, pendingTo: null, ...data };
         presenceRows.push(created);
-        return created;
+        return { ...created };
       },
     },
     signal: {
