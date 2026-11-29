@@ -22,7 +22,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #8 | 3 | API trusts client-supplied session ids | fixed | `eb87f73` + this commit |
 | #9 | 3 | API has no rate limiting or abuse controls | fixed | `c3a2761` + this commit |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | fixed | this commit |
-| #12 | 2 | Accepting a request takes 6–15 s to connect | improved: 16–21 s → ~7 s locally; the ≤ 5 s local target is missed, follow-up filed | this commit |
+| #12 | 2 | Accepting a request takes 6–15 s to connect | improved: 16–21 s → ~7 s locally; the ≤ 5 s local target is missed, follow-up #24 | this commit |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
 
 ## Phase 1 — Make it run
@@ -99,7 +99,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     | Gap between polls, idle or connected | 1.50 s after the last one finished | 1.50 s (unchanged) |
     | Gap between polls, requesting or connecting | 1.50 s | 0–4 ms (a poll takes longer than 300 ms here) |
 
-  - **Not met: ≤ 5 s locally.** Almost no time is spent waiting anymore. What's left is six requests that must run one after another (accept post → poll → offer post → poll → answer post → poll), each at least 3 database round trips of about 250 ms from this machine, plus Next's dev-mode overhead. ICE finished within milliseconds of the answer arriving. Deployed on Vercel in the database's region (`iad1`, the default, the same as the Neon `us-east-1` database), a round trip is about a millisecond, so the 300 ms cadence should dominate and ≤ 3 s should be met. That is **not verified yet**: it needs the deployment. The next lever is the protocol, not the server: if the offer travelled with the request, a connection would need only two requests in a row. That's a follow-up issue, because it changes `lib/webrtc.ts`, the #8 connection gate, and when the requester's ICE candidates (its IP) reach the other person.
+  - **Not met: ≤ 5 s locally.** Almost no time is spent waiting anymore. What's left is six requests that must run one after another (accept post → poll → offer post → poll → answer post → poll), each at least 3 database round trips of about 250 ms from this machine, plus Next's dev-mode overhead. ICE finished within milliseconds of the answer arriving. Deployed on Vercel in the database's region (`iad1`, the default, the same as the Neon `us-east-1` database), a round trip is about a millisecond, so the 300 ms cadence should dominate and ≤ 3 s should be met. That is **not verified yet**: it needs the deployment. The next lever is the protocol, not the server: if the offer travelled with the request, a connection would need only two requests in a row. That's #24, because it changes `lib/webrtc.ts`, the #8 connection gate, and when the requester's ICE candidates (its IP) reach the other person.
   - Verified in the same sessions: chat both ways, end chat (both users free again), decline ("Request declined." in 2.6 s), and the 30 s no-answer path ("No answer.", and the other side's prompt cleared). Every signal got 200, and no poll got 429.
 
 ## Phase 3 — Make it secure
