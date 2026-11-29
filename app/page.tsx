@@ -9,7 +9,7 @@ import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
 import { REQUEST_TIMEOUT_MS, nextPollDelay, shouldRejoin } from "@/lib/presence";
-import { EarlySignals } from "@/lib/handshake";
+import { EarlySignals, endOutcome } from "@/lib/handshake";
 import { createPollLoop } from "@/lib/poll-loop";
 import {
   OFFLINE_REASON,
@@ -346,17 +346,13 @@ export default function Home() {
       }
       case "end": {
         const c = connRef.current;
-        if (
-          (c.kind === "incoming" ||
-            c.kind === "connecting" ||
-            c.kind === "connected") &&
-          c.peerId === sig.fromId
-        ) {
-          if (c.kind === "incoming") {
-            early.expect(null);
-            setConn({ kind: "idle" });
-          } else teardown("Stranger disconnected.");
-        }
+        const peerId = c.kind === "idle" ? null : c.peerId;
+        const outcome = endOutcome(c.kind, peerId, sig.fromId, sig.payload);
+        if (outcome.action === "close") {
+          early.expect(null);
+          setConn({ kind: "idle" });
+          if (outcome.notice) showNotice(outcome.notice);
+        } else if (outcome.action === "teardown") teardown(outcome.notice);
         break;
       }
     }
