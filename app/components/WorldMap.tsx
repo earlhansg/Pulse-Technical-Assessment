@@ -5,7 +5,9 @@ import "mapbox-gl/dist/mapbox-gl.css";
 import type { Map as MapboxMap, Marker } from "mapbox-gl";
 import type { PeerDot } from "@/lib/types";
 
-const TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN ?? "pk.eyJ1IjoicHVsc2UtbWFwIiwiYSI6ImNrMDBkZW1vMDAwMDAwMDAifQ.AAAAAAAAAAAAAAAAAAAAAA";
+// Inlined at build time. No fallback: without a real token the map can't load, so a missing or
+// blank one must reach the setup hint below and skip the Mapbox init entirely.
+const TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN?.trim() || undefined;
 
 function dotColor(id: string): string {
   let hash = 0;
