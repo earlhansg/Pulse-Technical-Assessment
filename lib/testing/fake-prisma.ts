@@ -67,15 +67,34 @@ export function createFakePrisma() {
     return { count };
   }
 
-  return {
+  const client = {
     presenceRows,
     signalRows,
     rateLimitRows,
+    // Database round trips the routes have made since the last reset: a run of calls that overlap
+    // (one `Promise.all`) counts once, calls awaited one after another count once each (#12).
+    rounds: 0,
     reset() {
       presenceRows.length = 0;
       signalRows.length = 0;
       rateLimitRows.length = 0;
       nextSignalId = 1;
+      client.rounds = 0;
+    },
+    // Models only the one raw statement the routes run: the poll's atomic mailbox drain
+    // (`WITH d AS (DELETE FROM "Signal" WHERE "toId" = $1 RETURNING *) SELECT * FROM d ORDER BY …`).
+    // It removes and returns in one step, like the single SQL statement. Any other SQL throws.
+    async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]): Promise<SignalRow[]> {
+      // The whole statement, whitespace-normalised, so a broken edit to the route's SQL fails here.
+      const sql = strings.join("?").replace(/\s+/g, " ").trim();
+      const DRAIN =
+        'WITH d AS (DELETE FROM "Signal" WHERE "toId" = ? RETURNING *) SELECT * FROM d ORDER BY "createdAt" ASC';
+      if (sql !== DRAIN || values.length !== 1) {
+        throw new Error(`fake-prisma: unsupported raw SQL: ${sql}`);
+      }
+      const drained = signalRows.filter((r) => r.toId === values[0]);
+      removeWhere(signalRows, { toId: values[0] });
+      return drained.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map((r) => ({ ...r }));
     },
     presence: {
       async updateMany({ where, data }: { where?: Where; data: Partial<PresenceRow> }) {
@@ -160,6 +179,26 @@ export function createFakePrisma() {
       },
     },
   };
+
+  // Count round trips: wrap every model method and $queryRaw so a call that starts while none is
+  // in flight opens a new round. Nested calls (createMany → create) stay inside their round.
+  let inFlight = 0;
+  const track = <A extends unknown[], R>(fn: (...args: A) => Promise<R>, self: object) =>
+    async (...args: A): Promise<R> => {
+      if (inFlight++ === 0) client.rounds++;
+      try {
+        return await fn.apply(self, args);
+      } finally {
+        inFlight--;
+      }
+    };
+  for (const model of [client.presence, client.signal, client.rateLimit] as Record<string, unknown>[]) {
+    for (const [name, fn] of Object.entries(model)) {
+      model[name] = track(fn as (...args: unknown[]) => Promise<unknown>, model);
+    }
+  }
+  client.$queryRaw = track(client.$queryRaw, client);
+  return client;
 }
 
 export type FakePrisma = ReturnType<typeof createFakePrisma>;

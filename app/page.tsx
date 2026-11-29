@@ -8,7 +8,7 @@ import ChatPanel, { type ChatMessage } from "./components/ChatPanel";
 import VideoPanel from "./components/VideoPanel";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
-import { POLL_INTERVAL_MS, shouldRejoin } from "@/lib/presence";
+import { nextPollDelay, shouldRejoin } from "@/lib/presence";
 import {
   DECLINE_OFFLINE,
   type PeerDot,
@@ -350,6 +350,7 @@ export default function Home() {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const tick = async () => {
+      const started = Date.now();
       try {
         // No token (the first join failed) or a session the server no longer
         // knows (null): keep the last peers on screen and re-join.
@@ -362,7 +363,11 @@ export default function Home() {
         }
         await rejoinIfReapedRef.current(data?.present ?? false);
       } catch {}
-      if (active) timer = setTimeout(tick, POLL_INTERVAL_MS);
+      // Fast only while waiting on the other side's next step of a connection
+      // (#12); idle, incoming and connected clients keep the normal cadence.
+      const kind = connRef.current.kind;
+      const handshaking = kind === "requesting" || kind === "connecting";
+      if (active) timer = setTimeout(tick, nextPollDelay(handshaking, Date.now() - started));
     };
     tick();
 

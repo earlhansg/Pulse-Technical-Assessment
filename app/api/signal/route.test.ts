@@ -441,6 +441,47 @@ describe("POST /api/signal rate limit (#9)", () => {
   });
 });
 
+// #12: each mailbox trip of a handshake starts with one of these posts.
+describe("POST /api/signal round trips (#12)", () => {
+  beforeEach(() => db.reset());
+
+  it("offer, answer and ice take 3 database round trips, accept 4", async () => {
+    seed("alice");
+    seed("bob");
+    db.presenceRows.find((r) => r.id === "alice")!.pendingTo = "bob";
+
+    db.rounds = 0;
+    expect((await send({ fromId: "bob", toId: "alice", type: "accept" })).status).toBe(200);
+    expect(db.rounds).toBe(4);
+
+    for (const [fromId, toId, type] of [
+      ["alice", "bob", "offer"],
+      ["bob", "alice", "answer"],
+      ["alice", "bob", "ice"],
+    ]) {
+      db.rounds = 0;
+      expect((await send({ fromId, toId, type, payload: "x" })).status).toBe(200);
+      expect([type, db.rounds]).toEqual([type, 3]);
+    }
+    expect(db.presenceRows.map((r) => [r.id, r.busy, r.partnerId])).toEqual([
+      ["alice", true, "bob"],
+      ["bob", true, "alice"],
+    ]);
+  });
+
+  it("an invalid body still counts against the rate limit, and past the limit 429 wins", async () => {
+    seed("alice");
+    seed("bob");
+    for (let i = 0; i < RATE_LIMITS.signal; i++) {
+      expect((await send({ fromId: "alice", toId: "bob", type: "bogus" })).status).toBe(400);
+    }
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "bogus" })).status).toBe(429);
+    expect((await send({ fromId: "alice", toId: "bob", type: "request" })).status).toBe(429);
+    expect(db.signalRows).toEqual([]);
+  });
+});
+
 describe("POST /api/signal mailbox cap (#9)", () => {
   beforeEach(() => db.reset());
 

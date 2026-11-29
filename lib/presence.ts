@@ -9,6 +9,22 @@ export const SIGNAL_TTL_MS = 60_000;
 // Client poll interval. Kept here so client + server reason about the same cadence.
 export const POLL_INTERVAL_MS = 1_500;
 
+// While a connection is being set up (a request is out, or the peers are
+// negotiating), each step waits on the other side's next poll, and there are
+// three of them, so the client polls this often instead (#12). Only then: an
+// idle or connected client stays at POLL_INTERVAL_MS, so the database load of
+// everyone else on the map doesn't change.
+export const HANDSHAKE_POLL_INTERVAL_MS = 300;
+
+// How long the client waits before its next poll. Idle: POLL_INTERVAL_MS after
+// the last one finished, as before. Handshaking: counted from when the last one
+// started, so a slow poll is followed at once. Polls still never overlap: the
+// loop only schedules the next one after the last returned.
+export function nextPollDelay(handshaking: boolean, elapsedMs: number): number {
+  if (!handshaking) return POLL_INTERVAL_MS;
+  return Math.max(0, HANDSHAKE_POLL_INTERVAL_MS - elapsedMs);
+}
+
 // A client whose row was reaped (a long pause: background tab, sleep, network
 // drop) re-joins by restoring the same offset dot (see app/api/join). The cap
 // keeps a client that keeps being removed (e.g. by a forged leave) from

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
 import { hashToken } from "@/lib/session";
+import { HANDSHAKE_POLL_INTERVAL_MS } from "./presence";
 import { RATE_LIMITS, RATE_WINDOW_MS, clientKey, rateLimit, tooManyRequests } from "./rate-limit";
 
 vi.mock("@/lib/prisma", async () => {
@@ -31,6 +32,17 @@ describe("rateLimit", () => {
     const refused = await rateLimit("signal", "alice", T0 + 10_000);
     // 50 s left in the window that started at T0.
     expect(refused).toEqual({ ok: false, retryAfterS: 50 });
+  });
+
+  // #12: a client polls every 300 ms (from poll start) while a request is out, and a request can
+  // be re-sent right after the last one timed out, so that cadence can last a whole window.
+  it("never refuses a client that polls at the handshake cadence for a whole window", async () => {
+    const polls = RATE_WINDOW_MS / HANDSHAKE_POLL_INTERVAL_MS;
+    for (let i = 0; i < polls; i++) {
+      expect(await rateLimit("poll", "alice", T0 + i * HANDSHAKE_POLL_INTERVAL_MS)).toEqual({ ok: true });
+    }
+    // And still twice that, as for every route: headroom for a retry burst, refusal only for a script.
+    expect(RATE_LIMITS.poll).toBeGreaterThanOrEqual(2 * polls);
   });
 
   it("starts counting again in the next window", async () => {
