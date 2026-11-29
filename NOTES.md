@@ -24,6 +24,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | fixed | this commit |
 | #12 | 2 | Accepting a request takes 6–15 s to connect | improved: 16–21 s → ~7 s locally; the ≤ 5 s local target is missed, follow-up #24 | this commit |
 | #24 | 2 | Connecting needs 6 requests in a row: send the offer with the request | done: ~7 s → 3.2 s locally (≤ 5 s met); ≤ 3 s deployed not verified yet | this commit |
+| #26 | 3 | A connection request expires on the server if its cancel is lost | fixed | this commit |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
 
 ## Phase 1 — Make it run
@@ -128,6 +129,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | fixed |
 | 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | fixed |
 | 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | fixed |
+| 4 | A request never expires on the server if its cancel is lost: its requester keeps sending offer/ICE, and it can still be accepted (#26) | Low | fixed |
 
 <!-- For each fixed item: what was done, and what is left and why. -->
 
@@ -167,6 +169,14 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - Verified in two isolated `agent-browser` sessions (London, Paris) against the dev server on 16.4.6 and the real database. Both dots showed. Request → accept → chat both ways → video both ways → end ran with every call at 200, and both users were free afterwards.
   - Seen during that check, not caused by the upgrade: connecting took about 26 s, and polls took about 2.5 s each (median, n=71). A bare `select 1` to the database took about 247 ms from here, and an ordinary poll makes 8 database calls one after another, two of them added by #9. That's about 2 s before Next does any work, which is #12's mechanism. On the first attempt the requester's 30 s timeout seems to have fired before the accept arrived. It sent the timeout `end` and then the late-accept `end`, and the two later attempts connected normally. A slower mailbox makes that race more likely, so it belongs to #12.
 
+- **A request never expired on the server** (#26, found by the security review of #24). Broken: a request is recorded as `Presence.pendingTo` with no time (`app/api/signal/route.ts`), and only an accept, a decline or the requester's own `end` cleared it. If that `end` was lost (a crashed tab, a dropped network) while the requester stayed online, the server kept trusting the request: since #24 the requester could keep sending `offer` and `ice` to the target (up to the #9 mailbox cap), and the target could still accept it long after the requester's client had given up. Low impact: bounded by the cap, and the target's client drops what it isn't expecting. Fixed:
+  - `Presence.pendingSince` (generated migration) is set with `pendingTo` and cleared with it. `/api/signal` treats a request older than `REQUEST_TTL_MS` (35 s) as lapsed for what it grants: the target's `accept`, and the requester's `offer` and `ice` (403, nothing stored, nobody busy). The TTL is the client's 30 s timeout plus 5 s, both in `lib/presence.ts` now, so a request the client still waits on is never cut short. A request with no time (made before the column existed) counts as lapsed.
+  - `end` and `decline` still go through along a lapsed request and clear it. They grant nothing and free only users who are partnered with each other, so refusing them would only leave a dead row behind. A pair that was accepted in time is unaffected: from then on they are partners, which doesn't depend on the request.
+  - Tests (`app/api/signal/route.test.ts`, "request expiry (#26)", fake clock): past the TTL, offer and ice get 403 and the accept gets 403 with nobody busy; just under it, the early offer and the accept with its answer go through; a late cancel and a late decline still get 200 and clear the request; a pair accepted in time can still signal and be freed after the request would have lapsed; a request with no time is refused like a lapsed one; asking again re-opens the gate. The four new behaviour tests failed before the fix (200 instead of 403, no `pendingSince`) and pass after it. Every earlier test passes unchanged.
+  - Needs `npx prisma db push` (or `prisma migrate deploy`) before deploying: one generated migration, `pendingSince`.
+  - Verified against the dev server and the real database, after `db push`, with two isolated `agent-browser` sessions: request → accept → connected took 7.4 s on a cold server, then 4.4 s and 3.3 s (#24 measured 3.2 s). Every signal got 200: the early offer and ICE, the accept, and the answer. Decline showed "Request declined.". Cancel cleared B's prompt. The 30 s no-answer path sent its `end` and cleared B's prompt too. Each time, the requester's peer connection was closed afterwards. The lapse itself (past 35 s) is covered by the tests only, because the client always cancels at 30 s.
+  - Not done, by choice: clearing lapsed requests in the poll's housekeeping. It would add a statement to every poll for a column the gate already ignores once it lapses.
+
 ## Phase 4 — Make it better
 
 <!-- What I built, why, and what I'd do next with more time. -->
@@ -186,6 +196,8 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - **Poll fast only while a connection is being set up, and raise the poll limit to match** (#12). Polling every 300 ms all the time would multiply the database load of everyone on the map by about five. A handshake is the only time a client waits on the other side. The cost is that the poll limit goes from 90 to 400 a minute, so a scripted poller gets more room. Each poll is a handful of small queries over tables that only hold live rows, and dots are still capped by the join limit. No region config was added: Vercel's default function region is already the database's.
 
 - **The requester's addresses reach the target before the target accepts** (#24). Sending the offer with the request is what cuts a connection from six requests in a row to two, and the offer and its ICE candidates carry the requester's IP addresses. They go only to the person the requester chose, along its own pending request, and the requester can cancel at any time. It works only one way: the target sends nothing WebRTC, and so reveals no address, until it taps Accept, and its answer rides in the accept itself. Anyone else is still refused, as with #8. The alternative was the #8 rule (nothing before Accept), which keeps the six-request path at about 7 s locally.
+
+- **A request lapses on the server, but only for what it grants** (#26). Expiring the whole request would also refuse a late cancel or decline, which can't harm anyone and is what clears the row. The TTL is derived from the client's timeout, not set on its own, so the two can't drift apart.
 
 ## Assumptions
 

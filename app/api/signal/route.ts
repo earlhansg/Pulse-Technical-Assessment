@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { POLL_INTERVAL_MS } from "@/lib/presence";
+import { POLL_INTERVAL_MS, REQUEST_TTL_MS } from "@/lib/presence";
 import { MAILBOX_LIMITS, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
 import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
     parsed.ok
       ? prisma.presence.findUnique({
           where: { id: parsed.toId },
-          select: { id: true, busy: true, partnerId: true, pendingTo: true },
+          select: { id: true, busy: true, partnerId: true, pendingTo: true, pendingSince: true },
         })
       : null,
     parsed.ok && !teardown
@@ -87,9 +87,9 @@ export async function POST(request: NextRequest) {
     }
     await prisma.presence.updateMany({
       where: { id: fromId },
-      data: { pendingTo: toId },
+      data: { pendingTo: toId, pendingSince: new Date() },
     });
-  } else if (!target || !connected(signalType, caller, target)) {
+  } else if (!target || !connected(signalType, caller, target, Date.now())) {
     return Response.json({ error: "no connection" }, { status: 403 });
   }
 
@@ -102,7 +102,7 @@ export async function POST(request: NextRequest) {
     writes.push(
       prisma.presence.updateMany({
         where: { id: toId, pendingTo: fromId },
-        data: { pendingTo: null },
+        data: { pendingTo: null, pendingSince: null },
       }),
     );
   }
@@ -112,14 +112,14 @@ export async function POST(request: NextRequest) {
     writes.push(
       prisma.presence.updateMany({
         where: { id: fromId },
-        data: { pendingTo: null },
+        data: { pendingTo: null, pendingSince: null },
       }),
     );
   } else if (signalType === "end") {
     writes.push(
       prisma.presence.updateMany({
         where: { id: fromId, pendingTo: toId },
-        data: { pendingTo: null },
+        data: { pendingTo: null, pendingSince: null },
       }),
     );
   }
@@ -217,14 +217,35 @@ async function parseBody(request: NextRequest, fromId: string): Promise<ParsedBo
   };
 }
 
-type Party = { id: string; partnerId: string | null; pendingTo: string | null };
+type Party = {
+  id: string;
+  partnerId: string | null;
+  pendingTo: string | null;
+  pendingSince: Date | null;
+};
+
+// Whether `asker` has a request out to `target` that is still live at `now` (#26). The requester's
+// cancel can be lost, so a request lapses on its own once its client would have given up. A
+// request with no time (made before the column existed) counts as lapsed.
+function asked(asker: Party, target: Party, now: number): boolean {
+  return (
+    asker.pendingTo === target.id &&
+    asker.pendingSince !== null &&
+    now - asker.pendingSince.getTime() < REQUEST_TTL_MS
+  );
+}
 
 // Whether `from` may send `type` to `to` (#8): only along a pending request or
 // an active chat, so a third party can't end a chat, flip busy flags or inject
 // WebRTC signaling. Each allowance below is a path the client really takes.
-function connected(type: SignalType, from: Party, to: Party): boolean {
-  const theyAskedMe = to.pendingTo === from.id;
-  const iAskedThem = from.pendingTo === to.id;
+function connected(type: SignalType, from: Party, to: Party, now: number): boolean {
+  // What a request grants (an accept, the requester's offer and ICE) needs it live. Teardown along
+  // it doesn't: a late cancel or decline grants nothing, frees only rows partnered with each other,
+  // and clears the lapsed pendingTo.
+  const theyAskedMe = asked(to, from, now);
+  const iAskedThem = asked(from, to, now);
+  const theyEverAskedMe = to.pendingTo === from.id;
+  const iEverAskedThem = from.pendingTo === to.id;
   const partners = from.partnerId === to.id && to.partnerId === from.id;
   // One side is enough to end: a late accept can pair only the accepter (the
   // requester was already in another chat), and its `end` must free them.
@@ -235,12 +256,12 @@ function connected(type: SignalType, from: Party, to: Party): boolean {
     case "decline":
       // Also a busy user's auto-decline of a request that slipped in (#6), and
       // a decline between partners, which frees both.
-      return theyAskedMe || partners;
+      return theyEverAskedMe || partners;
     case "end":
       // Hang up (including the answer to a stray accept, which paired us), or
       // the requester's cancel / 30 s timeout. The target of a request answers
       // it with `decline`, never `end`.
-      return eitherPartner || iAskedThem;
+      return eitherPartner || iEverAskedThem;
     case "offer":
     case "ice":
       // The requester's offer and ICE travel with its request (#24), so the target can answer the
