@@ -18,6 +18,14 @@ export const RATE_LIMITS = {
 
 export type RateRoute = keyof typeof RATE_LIMITS;
 
+// Undelivered signals a mailbox may hold (#9). The recipient's poll drains it every 1.5 s, so a
+// real client never comes near these. The pair cap stops one sender from filling a mailbox and
+// shutting everyone else out. The total bounds the worst case (200 × 64 KB) until the next drain.
+export const MAILBOX_LIMITS = {
+  perSender: 50,
+  total: 200,
+} as const;
+
 export type RateResult = { ok: true } | { ok: false; retryAfterS: number };
 
 // Counts this call against `route` for `subject` (a session's public handle, or `clientKey`).
@@ -53,9 +61,9 @@ export function clientKey(request: Request): string {
   return createHash("sha256").update(ip).digest("hex");
 }
 
-export function tooManyRequests(retryAfterS: number): Response {
+export function tooManyRequests(retryAfterS: number, error = "too many requests"): Response {
   return Response.json(
-    { error: "too many requests" },
+    { error },
     { status: 429, headers: { "Retry-After": String(retryAfterS) } },
   );
 }

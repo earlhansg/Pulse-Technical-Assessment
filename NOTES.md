@@ -20,7 +20,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #6 | 1 | Declining a stray request frees a user who is mid-call | fixed | `6fb3c97` |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | fixed | this commit (hash recorded with the verification) |
 | #8 | 3 | API trusts client-supplied session ids | fixed | `eb87f73` + this commit |
-| #9 | 3 | API has no rate limiting or abuse controls | in progress: rate limits done, mailbox cap next | this commit |
+| #9 | 3 | API has no rate limiting or abuse controls | fixed | `c3a2761` + this commit |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
 
@@ -86,7 +86,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | Rank | Issue | Severity | Status |
 |:--|:--|:--|:--|
 | 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | fixed |
-| 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | in progress |
+| 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | fixed |
 | 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | open |
 
 <!-- For each fixed item: what was done, and what is left and why. -->
@@ -112,6 +112,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - The join limit is keyed by a SHA-256 of the client IP (`x-real-ip`, else the first `x-forwarded-for` hop). Next 16 has no `request.ip`. The raw IP is never stored, and the hash lives for one window and isn't linked to any dot.
   - The client needs no change: a refused poll is retried on the next tick, a refused request shows the existing "Couldn't send the request", and a refused join is retried by the 30 s re-join.
   - Tests: `lib/rate-limit.test.ts` (window, reset, separate keys, IP hashing, the 429). `app/api/{join,poll,signal}/route.test.ts`: past the limit each route returns 429 and writes nothing (no dot, no heartbeat or drain, no signal or `pendingTo` change), another caller is unaffected, and the sweep reaps old counters. Each failed before the fix and passes after it.
+  - **A cap on undelivered signals.** The rate limit alone still let a partner queue 120 × 64 KB a minute for someone who isn't draining their mailbox. `/api/signal` now refuses with `429 mailbox full` once the recipient holds 50 undelivered signals from this sender, or 200 in total, again before any write. The cap is per sender first, so one sender can't fill a mailbox and shut everyone else out. A real client drains its mailbox every 1.5 s and never comes close. `end` and `decline` always get through, so a partner who never drains can't stop the other side from hanging up and leave them busy (found by the security review of this fix). They carry no client payload, so the exemption can't be used to flood. Tests in `app/api/signal/route.test.ts` cover a partner's flood of 64 KB ICE, a second sender getting through, a full mailbox reopening after a drain, and a hang-up into a full mailbox. A mutation check of each half of the cap turns its test red.
   - Needs `npx prisma db push` (or `prisma migrate deploy`) before deploying: one generated migration, `RateLimit`.
 
 ## Phase 4 — Make it better
@@ -133,7 +134,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 ## Assumptions
 
 - Only findings reproduced against the real code are tracked as bugs or vulnerabilities. Suspicions that weren't reproduced are listed as open questions, never as confirmed issues.
-- The client IP headers are set by Vercel, so the join limit is only as strong as the proxy in front. Run elsewhere, a client can send its own `x-forwarded-for` and get a new bucket for every call. Locally there is no header, so every local client shares one bucket.
+- The client IP headers are set by Vercel, so the join limit is only as strong as the proxy in front. Run elsewhere, a client can send its own `x-forwarded-for` and get a new bucket for every call. Locally there is no header, so every local client shares one bucket. Each IPv6 address gets its own bucket, so an attacker with a /64 can still create many dots. Keying IPv6 on its /64, or a global cap on dots, is the next step if that matters. A plain SHA-256 of an IPv4 address can be reversed by trying all 2³² addresses. The hash lives for one window, so only someone reading the database during that minute could recover an IP. An HMAC with a server secret would close that, at the cost of a new env var.
 - Video-call flows (camera/mic) were not covered by the automated harness. They are checked manually with two browsers.
 - Chat text length is not capped yet (#2 kept to its acceptance criteria). A very long message would fail to send and a stranger could send a large frame. Left for the Phase 3 review.
 - Suspected but **not** reproduced, so not ticketed: recovering a user's real location by averaging dot offsets across sessions (sessions can't be linked), and call hijack through a forged SDP offer (forging signals is proven in #8, this impact was not).
