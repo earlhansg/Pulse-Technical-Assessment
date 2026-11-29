@@ -18,7 +18,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #4 | 1 | Users stay busy after a chat ends or their partner leaves | fixed | `1e27f7e` + the leave/reap fix after it |
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | fixed | `30820aa` + the client fix after it |
 | #6 | 1 | Declining a stray request frees a user who is mid-call | fixed | `6fb3c97` |
-| #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | open | — |
+| #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | fixed | this commit (hash recorded with the verification) |
 | #8 | 3 | API trusts client-supplied session ids | open | — |
 | #9 | 3 | API has no rate limiting or abuse controls | open | — |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
@@ -74,6 +74,8 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - Tests: `app/api/signal/route.test.ts` replays the issue's order (B stays busy with A, and D's request is auto-declined) and checks that a decline in either direction between B (mid-call) and C frees nobody. All three failed before the fix and pass after it. The existing test where two partners decline each other still frees both.
   - Left for #8: a forged `decline` or `end` between two real partners still frees them, because the API can't tell who is calling.
   - Verified by hand in three isolated browser windows (regression smoke): declining a request, accepting and chatting, a third user's request to someone mid-chat being auto-declined while they stay faded on the map, and ending the chat freeing both users all work as before. The race itself (a decline sent after accepting someone else) is covered by the route tests only; it has not been reproduced live yet.
+- **Without a Mapbox token the map just stayed blank, instead of saying how to fix it** (#7). Broken: `WorldMap.tsx:8` fell back to a hard-coded `pk.` token (`?? "…"`) when `NEXT_PUBLIC_MAPBOX_TOKEN` was unset, so the token was never empty. The map was built with a token Mapbox rejects, and the existing "Set `NEXT_PUBLIC_MAPBOX_TOKEN`" hint could never render. The fallback was a fake demo token (its signature is all `A`s), not a leaked real one. Found: by reading the component during onboarding. Fixed: no fallback. A missing, empty or whitespace-only token counts as missing, so the setup hint shows and the map never starts (the existing guard skips the Mapbox init). `.env.example` now ships an empty token with a comment, so copying it without editing also shows the hint instead of a broken map.
+  - Tests: `app/components/WorldMap.test.tsx` renders the map on the server with no token, an empty one and a whitespace-only one, and expects the hint. It also checks that a set token hides the hint, and scans `app/` and `lib/` for a hard-coded token. The missing, whitespace-only and source-scan cases failed before the fix and pass after it. A server render runs no effects, so "no Mapbox request" rests on the unchanged early return in the init effect, plus the manual check.
 
 ## Phase 2 — Make it good
 
