@@ -1,9 +1,10 @@
 import type { NextRequest } from "next/server";
+import { requestSignals } from "@/lib/departure";
 import { prisma } from "@/lib/prisma";
 import { STALE_MS, SIGNAL_TTL_MS } from "@/lib/presence";
 import { rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
-import type { PollResponse } from "@/lib/types";
+import { OFFLINE_REASON, type PollResponse } from "@/lib/types";
 import type { Signal as SignalRow } from "@prisma/client";
 
 export const runtime = "nodejs";
@@ -100,11 +101,11 @@ export async function GET(request: NextRequest) {
 // a user who heartbeated since our read survives, and only the partners of rows
 // really gone are freed. The caller is never a candidate: its own heartbeat runs
 // alongside this, so its row may still look stale here (a paused tab).
-// Returns the partners that were sent an `end`.
+// Returns everyone who was told (partners, and both ends of their requests).
 async function reap(callerId: string, staleCutoff: Date): Promise<string[]> {
   const stale = await prisma.presence.findMany({
     where: { id: { not: callerId }, lastSeen: { lt: staleCutoff } },
-    select: { id: true },
+    select: { id: true, pendingTo: true },
   });
   if (stale.length === 0) return [];
   const staleIds = stale.map((p) => p.id);
@@ -119,20 +120,24 @@ async function reap(callerId: string, staleCutoff: Date): Promise<string[]> {
   const reapedIds = staleIds.filter((id) => !survived.has(id));
   if (reapedIds.length === 0) return [];
   // A crashed tab sends no leave beacon, so tell each partner here, the
-  // same way /api/leave does (#5).
-  const partners = await prisma.presence.findMany({
-    where: { partnerId: { in: reapedIds } },
-    select: { id: true, partnerId: true },
-  });
+  // same way /api/leave does (#5), and the other end of each request (#16).
+  const [partners, requests] = await Promise.all([
+    prisma.presence.findMany({
+      where: { partnerId: { in: reapedIds } },
+      select: { id: true, partnerId: true },
+    }),
+    requestSignals(stale.filter((p) => !survived.has(p.id))),
+  ]);
   const ends = partners.flatMap(({ id: toId, partnerId: fromId }) =>
-    fromId ? [{ fromId, toId, type: "end", payload: null }] : [],
+    fromId ? [{ fromId, toId, type: "end", payload: OFFLINE_REASON }] : [],
   );
-  if (ends.length > 0) await prisma.signal.createMany({ data: ends });
+  const notices = [...ends, ...requests];
+  if (notices.length > 0) await prisma.signal.createMany({ data: notices });
   await prisma.presence.updateMany({
     where: { partnerId: { in: reapedIds } },
     data: { busy: false, partnerId: null },
   });
-  return ends.map((e) => e.toId);
+  return notices.map((n) => n.toId);
 }
 
 // 4) Drain this user's mailbox in one statement: DELETE … RETURNING removes and

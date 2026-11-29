@@ -5,7 +5,7 @@ import type { FakePrisma } from "@/lib/testing/fake-prisma";
 import { REQUEST_TTL_MS } from "@/lib/presence";
 import { MAILBOX_LIMITS, RATE_LIMITS } from "@/lib/rate-limit";
 import { authAs, tokenHashFor } from "@/lib/testing/tokens";
-import { DECLINE_OFFLINE } from "@/lib/types";
+import { OFFLINE_REASON } from "@/lib/types";
 import { POST } from "./route";
 
 vi.mock("@/lib/prisma", async () => {
@@ -44,7 +44,7 @@ describe("POST /api/signal request", () => {
 
     expect(await res.json()).toEqual({ ok: true, autoDeclined: true });
     expect(db.signalRows).toMatchObject([
-      { fromId: "bob", toId: "alice", type: "decline", payload: DECLINE_OFFLINE },
+      { fromId: "bob", toId: "alice", type: "decline", payload: OFFLINE_REASON },
     ]);
   });
 
@@ -290,6 +290,20 @@ describe("POST /api/signal connection gate (#8)", () => {
     }
     expect(db.signalRows.map((s) => s.type)).toEqual(steps.map(([, , t]) => t));
     expect(row("alice")).toMatchObject({ busy: false, partnerId: null, pendingTo: null });
+  });
+
+  // #16: the prompt can outlive the requester. Accepting then must not leave anyone busy.
+  it("an accept to a requester who has gone is refused and makes nobody busy", async () => {
+    seed("alice");
+    seed("bob");
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+    db.presenceRows.splice(db.presenceRows.indexOf(row("alice")!), 1); // alice leaves
+
+    const res = await send({ fromId: "bob", toId: "alice", type: "accept", payload: "answer" });
+
+    expect(res.status).toBe(403);
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+    expect(db.signalRows.filter((s) => s.type === "accept")).toEqual([]);
   });
 
   it("a request can be declined by its target, and a cancelled one can't be accepted", async () => {

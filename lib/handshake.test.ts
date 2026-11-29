@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { EarlySignals, MAX_EARLY_SIGNALS } from "./handshake";
+import { EarlySignals, MAX_EARLY_SIGNALS, endOutcome } from "./handshake";
+import { OFFLINE_REASON } from "./types";
 
 // #24: while the prompt shows, the target holds the offer and ICE that came with the request, and
 // answers them only once it accepts.
@@ -79,5 +80,45 @@ describe("EarlySignals", () => {
 
     expect(early.hold("alice", "offer", "o")).toBe(false);
     expect(early.take("alice").offer).toBeNull();
+  });
+});
+
+// #16: an `end` the server sends because the other user left (OFFLINE_REASON), against one a
+// client sent (a cancel, a hang-up).
+describe("endOutcome", () => {
+  it("closes the prompt with a notice when the requester left, and quietly on a cancel", () => {
+    expect(endOutcome("incoming", "alice", "alice", OFFLINE_REASON)).toEqual({
+      action: "close",
+      notice: "They went offline.",
+    });
+    expect(endOutcome("incoming", "alice", "alice", null)).toEqual({ action: "close", notice: null });
+  });
+
+  it("ends a request at once when its target accepted and left before we saw the accept", () => {
+    expect(endOutcome("requesting", "bob", "bob", OFFLINE_REASON)).toEqual({
+      action: "teardown",
+      notice: "They went offline.",
+    });
+  });
+
+  // A hang-up `end` from an earlier chat with the same person can land after we asked them again.
+  it("keeps a request when a stale end from an earlier chat with them arrives", () => {
+    expect(endOutcome("requesting", "bob", "bob", null)).toEqual({ action: "ignore" });
+  });
+
+  it("hangs up a chat on any end from the partner", () => {
+    for (const payload of [null, OFFLINE_REASON]) {
+      expect(endOutcome("connected", "bob", "bob", payload)).toEqual({
+        action: "teardown",
+        notice: "Stranger disconnected.",
+      });
+      expect(endOutcome("connecting", "bob", "bob", payload).action).toBe("teardown");
+    }
+  });
+
+  it("ignores an end from anyone else, or when idle", () => {
+    expect(endOutcome("incoming", "alice", "mallory", OFFLINE_REASON)).toEqual({ action: "ignore" });
+    expect(endOutcome("connected", "bob", "mallory", null)).toEqual({ action: "ignore" });
+    expect(endOutcome("idle", null, "bob", OFFLINE_REASON)).toEqual({ action: "ignore" });
   });
 });

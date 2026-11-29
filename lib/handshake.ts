@@ -1,4 +1,4 @@
-import type { SignalType } from "./types";
+import { OFFLINE_REASON, type SignalType } from "./types";
 
 // Caps what one requester can make us hold while the prompt shows. A real offer comes with a
 // handful of ICE candidates; the server's mailbox cap (#9) already bounds a flood at 50 per sender.
@@ -44,4 +44,32 @@ export class EarlySignals {
     this.expect(null);
     return held;
   }
+}
+
+export type ConnKind = "idle" | "requesting" | "incoming" | "connecting" | "connected";
+
+export type EndOutcome =
+  | { action: "ignore" }
+  | { action: "close"; notice: string | null } // the prompt, back to the map
+  | { action: "teardown"; notice: string };
+
+// What an `end` from `fromId` does to a client in `kind` with `peerId` (#16). Only the server marks
+// an `end` OFFLINE_REASON, when the sender left or was reaped.
+export function endOutcome(
+  kind: ConnKind,
+  peerId: string | null,
+  fromId: string,
+  payload: string | null,
+): EndOutcome {
+  if (kind === "idle" || peerId !== fromId) return { action: "ignore" };
+  const offline = payload === OFFLINE_REASON;
+  // A cancel closes the prompt quietly.
+  if (kind === "incoming") return { action: "close", notice: offline ? "They went offline." : null };
+  if (kind === "requesting") {
+    // They accepted and left before we saw the accept: their leave deleted it and sent this instead.
+    // The server freed us both, so don't wait out the 30 s. Any other `end` from them while we ask
+    // is a hang-up from an earlier chat that landed late, and must not cancel the new request.
+    return offline ? { action: "teardown", notice: "They went offline." } : { action: "ignore" };
+  }
+  return { action: "teardown", notice: "Stranger disconnected." };
 }

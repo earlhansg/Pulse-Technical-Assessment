@@ -37,6 +37,7 @@ export interface PollResponse {
   signals: SignalMsg[];
 }
 
-// Payload of a server auto-decline sent because the requested user is gone
-// (reaped or left), so the requester can be told why.
-export const DECLINE_OFFLINE = "offline";
+// Payload of a `decline` or `end` the server sends because the other user is gone (reaped or
+// left), so the client can say why. Only the server sets it: a client's teardown payload is
+// dropped (app/api/signal).
+export const OFFLINE_REASON = "offline";
