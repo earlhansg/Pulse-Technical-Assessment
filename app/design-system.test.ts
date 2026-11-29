@@ -1,0 +1,117 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import ChatPanel from "@/app/components/ChatPanel";
+import ConnectionPrompt from "@/app/components/ConnectionPrompt";
+
+// Styling has no runtime surface in node, so these tests read the sources. They guard the
+// visual system (#29): every colour comes from a token in app/globals.css, and everything
+// floating over the map shares one surface.
+
+const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
+
+// Every component, so a new one is scanned too.
+const COMPONENTS = readdirSync(join(process.cwd(), "app/components"))
+  .filter((f) => f.endsWith(".tsx") && !f.includes(".test."))
+  .map((f) => `app/components/${f}`);
+
+// Only the render part of the page: the logic above it never holds classes.
+function pageRender() {
+  const src = read("app/page.tsx");
+  const start = src.lastIndexOf("<main");
+  expect(start).toBeGreaterThan(0);
+  return src.slice(start);
+}
+
+// A colour utility that names a default-palette colour instead of a token.
+const RAW_PALETTE =
+  /\b(?:bg|text|border(?:-[xytrbl])?|ring(?:-offset)?|outline|fill|stroke|from|via|to|divide|decoration|caret|accent|shadow|placeholder)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|black|white)\b/g;
+
+// A literal colour in an arbitrary-value class (`bg-[#fff]`) or an inline style. The peer dot
+// colour is computed at runtime (`dotColor`), so it is not a literal and doesn't match.
+const RAW_LITERAL = /-\[(?:#|rgb|hsl|oklch)|style=\{\{[^}]*(?:#[0-9a-f]{3,8}\b|rgba?\()/gi;
+
+describe("design tokens", () => {
+  it("no component or page render uses a raw palette class", () => {
+    const hits: string[] = [];
+    const sources = COMPONENTS.map((f) => [f, read(f)]).concat([["app/page.tsx", pageRender()]]);
+    for (const [file, src] of sources) {
+      for (const m of src.matchAll(RAW_PALETTE)) hits.push(`${file}: ${m[0]}`);
+      for (const m of src.matchAll(RAW_LITERAL)) hits.push(`${file}: ${m[0]}`);
+    }
+    expect(COMPONENTS).toContain("app/components/ChatPanel.tsx");
+    expect(hits).toEqual([]);
+  });
+
+  it("globals.css defines the tokens once in @theme and lets Geist render", () => {
+    const css = read("app/globals.css");
+    expect(css).not.toMatch(/font-family:\s*Arial/);
+    expect(css.match(/@theme\s*\{/g)).toHaveLength(1);
+    const theme = css.slice(css.search(/@theme\s*\{/));
+    // The default palette is removed, so a raw palette class cannot compile.
+    expect(theme).toContain("--color-*: initial;");
+    for (const token of [
+      "--color-canvas:",
+      "--color-fg:",
+      "--color-accent:",
+      "--color-danger:",
+      "--color-line:",
+      "--color-float:",
+      "--radius-card:",
+      "--shadow-float:",
+      "--ease-standard:",
+      "--animate-pulse-ring:",
+    ]) {
+      expect(theme).toContain(token);
+    }
+    expect(css).toMatch(/@utility surface-float\s*\{/);
+  });
+
+  it("reduced motion stops the dot pulse", () => {
+    const css = read("app/globals.css");
+    const at = css.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(at).toBeGreaterThan(0);
+    expect(css.slice(at)).toMatch(/\.pulse-dot\s*\{[^}]*animation:\s*none/);
+    // Same specificity as the base `.pulse-dot` rule, so it only wins if it comes after it.
+    expect(at).toBeGreaterThan(css.indexOf(".pulse-dot {"));
+  });
+});
+
+describe("shared floating surface", () => {
+  const noop = () => {};
+
+  it("prompt and chat panel use surface-float", () => {
+    const prompt = renderToStaticMarkup(
+      createElement(ConnectionPrompt, {
+        title: "t",
+        acceptLabel: "Accept",
+        declineLabel: "Decline",
+        onAccept: noop,
+        onDecline: noop,
+      }),
+    );
+    const chat = renderToStaticMarkup(
+      createElement(ChatPanel, {
+        messages: [],
+        connected: true,
+        videoBusy: false,
+        onSend: noop,
+        onStartVideo: noop,
+        onEnd: noop,
+      }),
+    );
+    expect(prompt).toContain("surface-float");
+    expect(chat).toContain("surface-float");
+  });
+
+  it("the page pills and the online count use surface-float", () => {
+    // Notice, request pill and video-wait pill.
+    expect(pageRender().match(/surface-float/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    // Anchored to the count's own element: the setup hint above it also uses the surface.
+    expect(read("app/components/WorldMap.tsx")).toMatch(
+      /className="[^"]*\bsurface-float\b[^"]*">\s*\{peers\.length\} online/,
+    );
+  });
+});

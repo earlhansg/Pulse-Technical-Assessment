@@ -26,6 +26,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #24 | 2 | Connecting needs 6 requests in a row: send the offer with the request | done: ~7 s → 3.2 s locally (≤ 5 s met); ≤ 3 s deployed not verified yet | this commit |
 | #26 | 3 | A connection request expires on the server if its cancel is lost | fixed | this commit |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | fixed | this commit |
+| #29 | 2 | One visual system across every screen | done | this commit |
 
 ## Phase 1 — Make it run
 
@@ -128,6 +129,28 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     The accept post is the slowest step (~1.95 s: 4 database round trips, #12), then one poll (~1.2 s). One earlier run took 6.6 s: the accepter's page stalled for ~3 s before running the Accept handler, on the first interaction after the dev server rebuilt the changed files. It didn't happen again in 5 runs after a reload. **≤ 3 s deployed is not verified yet**: it needs the deployment. With database round trips of about a millisecond there, the two requests should take well under a second.
   - Verified in the same sessions: decline ("Request declined.", the requester's peer connection closed, nothing reached the target afterwards, and the target never created a peer connection), cancel (only the `end` reached the target, prompt cleared), the 30 s no-answer path (same), chat both ways, and video both ways (remote frames advancing on each side) after the fallback connection.
 
+- **Every screen picked its own colours, and the Geist font never showed** (#29, the base for the other Phase 2 stories). Broken: `app/layout.tsx` loads Geist, but `body { font-family: Arial }` in `app/globals.css` overrode it. Colours were typed into each component (62 raw `zinc`/`emerald`/`red`/`black`/`white` classes), and the things floating over the map used four different looks. Found: by reading `globals.css` against `layout.tsx`, a grep for palette classes, and computing contrast from Tailwind's colour values. Fixed:
+  - **Tokens, defined once** in one `@theme` in `app/globals.css`: colours named by role (`canvas`, `surface`, `raised`, `fg`, `fg-muted`, `accent`, `danger`, …), plus radius, shadow and motion. The default Tailwind palette is removed (`--color-*: initial`), so a raw `zinc-500` class compiles to nothing. `app/design-system.test.ts` also fails on any raw palette class in the components or the page render.
+  - **One frosted surface** (`@utility surface-float`: translucent canvas, 12 px blur, hairline border, shadow) on the notice, the request pill, the video-wait pill, both prompts, the chat panel, the online count and the Mapbox setup hint.
+  - **Reduced motion:** a global `prefers-reduced-motion` rule makes animations and transitions finish at once, and stops the dot pulse outright.
+  - **Same layout, copy and flow.** What looks different: the shared frosted surface (the chat panel and prompt card are now see-through over the map instead of opaque, and the pills, prompt card and online count gain a 1 px hairline border), the End button hover now darkens instead of lightening, and three pairs that failed WCAG AA before: grey status text and the input placeholder now use `fg-muted` (zinc-400, was zinc-500 / zinc-600), and the End buttons use red-600 (was red-500 with white text).
+  - **Found while verifying:** the frosted chat panel stays rendered under the full-screen video panel, and its blur kept re-rendering the map behind live video. Remote video took 9 s to appear instead of 6 s (headless Chrome, 2 of 2 runs, against 3 of 3 runs at 6 s on `main`; 6 s again with the blur turned off). The blur is now dropped while the video panel is up (`body:has([data-video-panel])`), and it is back to 6 s (2 of 2).
+  - Contrast of each text/surface pair (WCAG 2.2, computed from the oklch values; "frosted" is the worst case, the surface over a white map label):
+
+    | Text | On | Ratio | AA (4.5) |
+    |:--|:--|:--|:--|
+    | `fg` | `canvas` / `surface` / `raised` / `control` | 18.07 / 16.11 / 13.53 / 9.50 | pass |
+    | `fg` | frosted | 12.33 | pass |
+    | `fg-secondary` | `canvas` / frosted | 13.45 / 9.18 | pass |
+    | `fg-muted` | `canvas` / `surface` / frosted | 7.56 / 6.74 / 5.16 | pass (zinc-500 was 4.12 / 3.67, the zinc-600 placeholder 2.29) |
+    | `on-accent` | `accent` | 10.29 | pass |
+    | `on-danger` | `danger` / `danger-hover` | 4.76 / 6.42 | pass (red-500 was 3.82) |
+    | `danger-fg` | `canvas` | 6.88 | pass |
+
+  - Tests: `app/design-system.test.ts` (5 tests: no raw palette classes, tokens in `@theme` and no Arial, reduced motion stops `.pulse-dot`, prompt and chat panel render `surface-float`, page pills and online count use it). All 5 failed before the change and pass after it.
+  - Verified in two isolated `agent-browser` sessions at 1440×900 against the dev server: `body` computes to `Geist, "Geist Fallback"` (was Arial). `.pulse-dot` has 1 running animation, and 0 with reduced motion emulated. The default palette variables are gone. Request → accept → chat both ways → video both ways → end video → end chat all work, and both users are free again afterwards.
+  - Before / after: [entry](docs/screenshots/29-before-gate.png) → [after](docs/screenshots/29-after-gate.png) · [prompt](docs/screenshots/29-before-prompt.png) → [after](docs/screenshots/29-after-prompt.png) · [chat](docs/screenshots/29-before-chat.png) → [after](docs/screenshots/29-after-chat.png)
+
 ## Phase 3 — Make it secure
 
 | Rank | Issue | Severity | Status |
@@ -204,6 +227,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - **The requester's addresses reach the target before the target accepts** (#24). Sending the offer with the request is what cuts a connection from six requests in a row to two, and the offer and its ICE candidates carry the requester's IP addresses. They go only to the person the requester chose, along its own pending request, and the requester can cancel at any time. It works only one way: the target sends nothing WebRTC, and so reveals no address, until it taps Accept, and its answer rides in the accept itself. Anyone else is still refused, as with #8. The alternative was the #8 rule (nothing before Accept), which keeps the six-request path at about 7 s locally.
 
 - **A request lapses on the server, but only for what it grants** (#26). Expiring the whole request would also refuse a late cancel or decline, which can't harm anyone and is what clears the row. The TTL is derived from the client's timeout, not set on its own, so the two can't drift apart.
+- **Remove Tailwind's default palette instead of only adding tokens** (#29). With the palette still there, a `zinc-500` typed in a hurry would still compile and the system would drift again. With it gone, a raw colour renders unstyled, which screenshots and `app/design-system.test.ts` catch. Pulse is dark-only, so the tokens are named by role and have no light variants (a light theme is out of scope for Phase 2).
 
 ## Assumptions
 
