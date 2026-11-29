@@ -348,13 +348,103 @@ describe("POST /api/signal connection gate (#8)", () => {
     expect(db.presenceRows.every((r) => !r.busy && r.partnerId === null)).toBe(true);
   });
 
-  it("offer/answer/ice need an active chat, not just a pending request", async () => {
+  // #24: the requester's offer and ICE travel with the request, so the target can answer at Accept.
+  it("the requester can send offer and ice along its pending request", async () => {
     seed("alice");
     seed("bob");
     await send({ fromId: "alice", toId: "bob", type: "request" });
 
-    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(403);
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(200);
+    expect((await send({ fromId: "alice", toId: "bob", type: "ice", payload: "x" })).status).toBe(200);
+    expect(row("alice")).toMatchObject({ busy: false, partnerId: null, pendingTo: "bob" });
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null, pendingTo: null });
   });
+
+  it("the early flow works: request, offer, ice, accept carrying the answer, ice back", async () => {
+    seed("alice");
+    seed("bob");
+
+    const steps: [string, string, string, string | undefined][] = [
+      ["alice", "bob", "request", undefined],
+      ["alice", "bob", "offer", "offer-sdp"],
+      ["alice", "bob", "ice", "a-ice"],
+      ["bob", "alice", "accept", "answer-sdp"],
+      ["bob", "alice", "ice", "b-ice"],
+      ["alice", "bob", "ice", "a-ice-2"],
+    ];
+    for (const [fromId, toId, type, payload] of steps) {
+      const res = await send({ fromId, toId, type, payload });
+      expect([type, res.status]).toEqual([type, 200]);
+    }
+    expect(db.signalRows.map((s) => [s.type, s.payload])).toEqual(
+      steps.map(([, , t, p]) => [t, p ?? null]),
+    );
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob", pendingTo: null });
+  });
+
+  // D1 (#24): only the requester's own addresses go out before Accept, and only to the person it
+  // picked. The target's go out only once it accepted.
+  it.each(["offer", "answer", "ice"])(
+    "the target of a request can't send %s before accepting it",
+    async (type) => {
+      seed("alice");
+      seed("bob");
+      await send({ fromId: "alice", toId: "bob", type: "request" });
+
+      expect((await send({ fromId: "bob", toId: "alice", type, payload: "x" })).status).toBe(403);
+      expect(db.signalRows.map((s) => s.type)).toEqual(["request"]);
+    },
+  );
+
+  it.each(["offer", "ice"])(
+    "the requester's early %s goes only to the user it asked, not to anyone else",
+    async (type) => {
+      seed("alice");
+      seed("bob");
+      seed("carol");
+      await send({ fromId: "alice", toId: "bob", type: "request" });
+
+      expect((await send({ fromId: "alice", toId: "carol", type, payload: "x" })).status).toBe(403);
+      expect(db.signalRows.map((s) => s.toId)).toEqual(["bob"]);
+    },
+  );
+
+  it("the requester can't send an answer along its pending request", async () => {
+    seed("alice");
+    seed("bob");
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "answer", payload: "x" })).status).toBe(403);
+  });
+
+  it.each([
+    ["declined", "bob", "alice", "decline"],
+    ["cancelled or timed out", "alice", "bob", "end"],
+  ])("once a request is %s, the requester's offer and ice are refused", async (_, fromId, toId, type) => {
+    seed("alice");
+    seed("bob");
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+    await send({ fromId, toId, type });
+    const stored = db.signalRows.length;
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(403);
+    expect((await send({ fromId: "alice", toId: "bob", type: "ice", payload: "x" })).status).toBe(403);
+    expect(db.signalRows.length).toBe(stored);
+  });
+
+  it.each(["offer", "ice"])(
+    "%s from a joined stranger to someone with a pending request is refused",
+    async (type) => {
+      seed("alice");
+      seed("bob");
+      seed("mallory");
+      await send({ fromId: "alice", toId: "bob", type: "request" });
+
+      expect((await send({ fromId: "mallory", toId: "bob", type, payload: "x" })).status).toBe(403);
+      expect((await send({ fromId: "mallory", toId: "alice", type, payload: "x" })).status).toBe(403);
+      expect(db.signalRows.map((s) => s.type)).toEqual(["request"]);
+    },
+  );
 
   // Only one side records the pair when a late accept found the requester already in another chat.
   it("a one-sided pairing can end, but can't send WebRTC signaling into the other chat", async () => {
