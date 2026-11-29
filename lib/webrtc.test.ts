@@ -157,6 +157,46 @@ describe("PeerSession ICE candidate queue", () => {
   });
 });
 
+// #24: the accepter answers the offer that came with the request, and the answer rides in its
+// accept, so answerOffer hands the answer back instead of sending it.
+describe("PeerSession answerOffer", () => {
+  beforeEach(() => {
+    vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("returns the answer without sending it, after the ICE held with the offer is added", async () => {
+    const { session, pc, onSignal } = newSession(false);
+    deliverBatch(session, [["ice", JSON.stringify(ice1)]]);
+
+    const result = await session.answerOffer(offer);
+
+    expect(JSON.parse(result!)).toEqual({ type: "answer", sdp: "local-answer" });
+    expect(pc.added).toEqual([ice1]);
+    expect(onSignal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not JSON", "{"],
+    ["not an offer", answer],
+  ])("a payload that is %s gives null and sets nothing", async (_, payload) => {
+    const { session, pc } = newSession(false);
+
+    expect(await session.answerOffer(payload)).toBeNull();
+    expect(pc.remoteDescription).toBeNull();
+  });
+
+  it("a closed session gives null", async () => {
+    const { session, pc } = newSession(false);
+    session.close();
+
+    expect(await session.answerOffer(offer)).toBeNull();
+    expect(pc.remoteDescription).toBeNull();
+  });
+});
+
 // Two sessions joined by fake channels: A is the initiator (it creates the channel), B receives
 // its end through ondatachannel, as in a real call.
 function connectedPair() {
