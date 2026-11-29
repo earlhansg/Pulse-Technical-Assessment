@@ -148,17 +148,40 @@ export class PeerSession {
     this.ignoreOffer = !this.polite && offerCollision;
     if (this.ignoreOffer) return;
 
+    if (desc.type === "offer") {
+      const answer = await this.applyOffer(desc);
+      if (answer) this.cb.onSignal("answer", answer);
+      return;
+    }
+    await this.setRemote(desc);
+  }
+
+  // Answers an offer and hands the answer back instead of sending it: the accepter answers the
+  // offer that came with the request, and its answer rides in its accept (#24). The payload comes
+  // from the stranger, so anything that isn't a usable offer gives null.
+  async answerOffer(payload: string): Promise<string | null> {
+    if (this.closed) return null;
+    try {
+      const desc = JSON.parse(payload) as RTCSessionDescriptionInit | null;
+      if (desc?.type !== "offer") return null;
+      return await this.applyOffer(desc);
+    } catch {
+      return null;
+    }
+  }
+
+  private async applyOffer(desc: RTCSessionDescriptionInit): Promise<string | null> {
+    await this.setRemote(desc);
+    await this.pc.setLocalDescription();
+    return this.pc.localDescription ? JSON.stringify(this.pc.localDescription) : null;
+  }
+
+  private async setRemote(desc: RTCSessionDescriptionInit) {
     await this.pc.setRemoteDescription(desc);
     // Flush only now: a poll batch delivers the description and its ICE candidates together, and
     // the candidates queue up while this call is awaiting. addIceCandidate() is rejected until a
     // remote description exists, so flushing any earlier would drop them and ICE would never start.
     await this.flushPendingCandidates();
-    if (desc.type === "offer") {
-      await this.pc.setLocalDescription();
-      if (this.pc.localDescription) {
-        this.cb.onSignal("answer", JSON.stringify(this.pc.localDescription));
-      }
-    }
   }
 
   private async flushPendingCandidates() {

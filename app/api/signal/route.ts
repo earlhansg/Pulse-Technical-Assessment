@@ -163,8 +163,8 @@ export async function POST(request: NextRequest) {
   }
   await Promise.all(writes);
 
-  // Only after the flags: the requester answers an accept with an offer, which
-  // `connected` allows only once both rows name each other as partners.
+  // Only after the flags: the accepter's ICE (and, if its accept carried no answer, the requester's
+  // late offer and the answer to it) need both rows to name each other as partners.
   await prisma.signal.create({
     data: { fromId, toId, type: signalType, payload: payloadStr },
   });
@@ -242,8 +242,12 @@ function connected(type: SignalType, from: Party, to: Party): boolean {
       // it with `decline`, never `end`.
       return eitherPartner || iAskedThem;
     case "offer":
-    case "answer":
     case "ice":
+      // The requester's offer and ICE travel with its request (#24), so the target can answer the
+      // moment it accepts. That sends the requester's own addresses only to the person it picked.
+      // Nothing flows the other way before an accept: the target's answer rides in the accept.
+      return partners || iAskedThem;
+    case "answer":
       return partners;
     default:
       return false;
