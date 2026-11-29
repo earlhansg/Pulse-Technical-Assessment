@@ -1,24 +1,31 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { findCaller, isToken } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// POST /api/leave — body { id }. Removes the presence row and any pending
-// signals to/from this user. Called via navigator.sendBeacon on tab close, so
-// the body may arrive as text — parse defensively.
+// POST /api/leave — body { token }. Removes the caller's presence row and any
+// pending signals to/from them. Called via navigator.sendBeacon on tab close, so
+// the body may arrive as text — parse defensively. A beacon can't set headers,
+// so the session token rides in the body; the caller is whoever it belongs to,
+// never an id from the request (#8).
 export async function POST(request: NextRequest) {
-  let id: string | undefined;
+  let token: unknown;
   try {
     const text = await request.text();
-    id = text ? (JSON.parse(text)?.id as string | undefined) : undefined;
+    token = text ? JSON.parse(text)?.token : undefined;
   } catch {
-    id = undefined;
+    token = undefined;
   }
 
-  if (typeof id !== "string" || !id) {
-    return Response.json({ error: "invalid id" }, { status: 400 });
+  if (!isToken(token)) {
+    return Response.json({ error: "invalid token" }, { status: 400 });
   }
+  // Nothing to do for a session that is already gone (reaped, or a repeated beacon).
+  const caller = await findCaller(token);
+  if (!caller) return Response.json({ ok: true });
+  const id = caller.id;
 
   // Independent cleanup writes — no atomicity needed (and interactive
   // transactions are unreliable over a PgBouncer pooler).

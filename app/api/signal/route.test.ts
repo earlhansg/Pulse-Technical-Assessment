@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
+import { authAs, tokenHashFor } from "@/lib/testing/tokens";
 import { DECLINE_OFFLINE } from "@/lib/types";
 import { POST } from "./route";
 
@@ -13,17 +14,22 @@ vi.mock("@/lib/prisma", async () => {
 const db = prisma as unknown as FakePrisma;
 
 function seed(id: string, busy = false) {
-  db.presenceRows.push({ id, lat: 51.5, lng: -0.1, busy, partnerId: null, lastSeen: new Date() });
+  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, lastSeen: new Date() });
 }
 
-function send(body: Record<string, unknown>) {
+function post(body: Record<string, unknown>, headers: Record<string, string> = {}) {
   return POST(
     new NextRequest("http://localhost/api/signal", {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...headers },
     }),
   );
+}
+
+// Sends as `fromId`: the caller is named by their session token, never by a body field.
+function send({ fromId, ...body }: { fromId: string } & Record<string, unknown>) {
+  return post(body, authAs(fromId));
 }
 
 describe("POST /api/signal request", () => {
@@ -202,5 +208,54 @@ describe("POST /api/signal busy lifecycle", () => {
 
     expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob" });
     expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
+  });
+});
+
+describe("POST /api/signal caller identity (#8)", () => {
+  beforeEach(() => db.reset());
+
+  // Abuse case 3: the sender is whoever the token belongs to, whatever the body claims.
+  it("fromId is set from the caller's token, and a fromId in the body is ignored", async () => {
+    seed("alice");
+    seed("bob");
+    seed("mallory");
+
+    await post({ fromId: "alice", toId: "bob", type: "request" }, authAs("mallory"));
+
+    expect(db.signalRows).toMatchObject([{ fromId: "mallory", toId: "bob", type: "request" }]);
+  });
+
+  // Abuse case 6: someone who never joined can't flip anyone's busy flag or write a signal.
+  it.each([
+    ["no token", {}],
+    ["an unknown token", authAs("mallory")],
+    ["a public handle as the token", { authorization: "Bearer alice" }],
+  ])("a signal with %s is refused and changes nothing", async (_, headers) => {
+    seed("alice");
+    seed("bob");
+    Object.assign(db.presenceRows[0], { busy: true, partnerId: "bob" });
+    Object.assign(db.presenceRows[1], { busy: true, partnerId: "alice" });
+
+    const res = await post({ fromId: "alice", toId: "bob", type: "decline" }, headers);
+
+    expect(res.status).toBe(401);
+    expect(db.presenceRows).toMatchObject([
+      { id: "alice", busy: true, partnerId: "bob" },
+      { id: "bob", busy: true, partnerId: "alice" },
+    ]);
+    expect(db.signalRows).toEqual([]);
+  });
+
+  it.each([["", "empty"], ["x".repeat(65), "too long"]])("rejects a toId that is %s (%s)", async (toId) => {
+    seed("alice");
+    const res = await send({ fromId: "alice", toId, type: "request" });
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects a signal to yourself", async () => {
+    seed("alice");
+    const res = await send({ fromId: "alice", toId: "alice", type: "request" });
+    expect(res.status).toBe(400);
+    expect(db.signalRows).toEqual([]);
   });
 });

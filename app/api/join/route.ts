@@ -1,15 +1,23 @@
 import type { NextRequest } from "next/server";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { applyPrivacyOffset, isValidLatLng } from "@/lib/geo";
+import { bearerToken, findCaller, hashToken, newToken } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// POST /api/join — body { id, lat, lng, restore? }.
+// POST /api/join — body { lat, lng, restore? }, optional `Authorization: Bearer <token>`.
+// The server issues the session (#8): a join without a live token gets a new secret token and a
+// new public handle, so no one can join "as" someone else and move their dot. A join with the
+// caller's own token updates their row and keeps the token. The token is returned once and only
+// its hash is stored.
+//
 // Normally lat/lng are the raw coords: a 1–3 km privacy offset is applied and
 // only the offset dot is stored. Raw coordinates are never stored. The stored
 // dot is returned so the client can restore it with `restore: true` after its
-// row was reaped. Re-offsetting on every re-join would hand out a new random
+// row was reaped (the token went with the row, so that starts a new session at
+// the old dot). Re-offsetting on every re-join would hand out a new random
 // sample each time, and averaging samples converges on the real location.
 // Restore adds no new power: a client can already place a dot anywhere.
 export async function POST(request: NextRequest) {
@@ -20,11 +28,8 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "invalid body" }, { status: 400 });
   }
 
-  const { id, lat, lng, restore } = (body ?? {}) as Record<string, unknown>;
+  const { lat, lng, restore } = (body ?? {}) as Record<string, unknown>;
 
-  if (typeof id !== "string" || id.length < 8 || id.length > 64) {
-    return Response.json({ error: "invalid id" }, { status: 400 });
-  }
   if (!isValidLatLng(lat, lng)) {
     return Response.json({ error: "invalid coordinates" }, { status: 400 });
   }
@@ -34,21 +39,27 @@ export async function POST(request: NextRequest) {
       ? { lat: lat as number, lng: lng as number }
       : applyPrivacyOffset(lat as number, lng as number);
 
-  await prisma.presence.upsert({
-    where: { id },
-    create: {
-      id,
+  const token = bearerToken(request);
+  const caller = await findCaller(token);
+  if (token && caller) {
+    await prisma.presence.updateMany({
+      where: { id: caller.id },
+      data: { lat: offset.lat, lng: offset.lng, lastSeen: new Date() },
+    });
+    return Response.json({ ok: true, token, lat: offset.lat, lng: offset.lng });
+  }
+
+  const fresh = newToken();
+  await prisma.presence.create({
+    data: {
+      id: randomUUID(),
+      tokenHash: hashToken(fresh),
       lat: offset.lat,
       lng: offset.lng,
       busy: false,
       lastSeen: new Date(),
     },
-    update: {
-      lat: offset.lat,
-      lng: offset.lng,
-      lastSeen: new Date(),
-    },
   });
 
-  return Response.json({ ok: true, lat: offset.lat, lng: offset.lng });
+  return Response.json({ ok: true, token: fresh, lat: offset.lat, lng: offset.lng });
 }

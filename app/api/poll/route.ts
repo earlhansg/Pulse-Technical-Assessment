@@ -1,21 +1,23 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { STALE_MS, SIGNAL_TTL_MS } from "@/lib/presence";
+import { bearerToken, findCaller } from "@/lib/session";
 import type { PollResponse } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// GET /api/poll?id= — the single endpoint that drives the live map.
+// GET /api/poll with `Authorization: Bearer <token>` — the single endpoint that drives the live map.
 // It (1) heartbeats the caller, (2) reaps stale presence + orphan signals,
 // (3) returns the filtered online peers, and (4) drains this user's mailbox.
+// The caller is whoever the token belongs to, never an id from the request (#8). A token whose row
+// is gone (reaped after a pause, or left) gets 401, and the client re-joins.
 export async function GET(request: NextRequest) {
-  const params = request.nextUrl.searchParams;
-  const id = params.get("id");
-
-  if (!id) {
-    return Response.json({ error: "missing id" }, { status: 400 });
+  const caller = await findCaller(bearerToken(request));
+  if (!caller) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  const id = caller.id;
 
   const now = Date.now();
   const staleCutoff = new Date(now - STALE_MS);
@@ -24,7 +26,7 @@ export async function GET(request: NextRequest) {
   // 1) Heartbeat — refresh lastSeen for the caller only. Refreshing every row
   // would keep users whose tab died alive forever, since the reaper below
   // would never find a stale row. The count tells the caller whether its row
-  // still exists (it can be reaped after a long pause, e.g. a sleeping laptop).
+  // still exists (another poll may have reaped it since the lookup above).
   const { count } = await prisma.presence.updateMany({
     where: { id },
     data: { lastSeen: new Date(now) },

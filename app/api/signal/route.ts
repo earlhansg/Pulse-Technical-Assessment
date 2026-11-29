@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { bearerToken, findCaller } from "@/lib/session";
 import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -16,11 +17,19 @@ const VALID_TYPES: SignalType[] = [
 ];
 
 const MAX_PAYLOAD = 64 * 1024; // SDP/ICE are small; cap to be safe.
+const MAX_ID = 64; // handles are server-made UUIDs (36 chars)
 
-// POST /api/signal — body { fromId, toId, type, payload? }
+// POST /api/signal — body { toId, type, payload? }, `Authorization: Bearer <token>`.
 // Drops one message into the recipient's mailbox. Also manages the `busy`
-// flag so a user can only be in one connection at a time.
+// flag so a user can only be in one connection at a time. The sender is
+// whoever the token belongs to: a `fromId` in the body is ignored (#8).
 export async function POST(request: NextRequest) {
+  const caller = await findCaller(bearerToken(request));
+  if (!caller) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
+  }
+  const fromId = caller.id;
+
   let body: unknown;
   try {
     body = await request.json();
@@ -28,13 +37,15 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "invalid body" }, { status: 400 });
   }
 
-  const { fromId, toId, type, payload } = (body ?? {}) as Record<
-    string,
-    unknown
-  >;
+  const { toId, type, payload } = (body ?? {}) as Record<string, unknown>;
 
-  if (typeof fromId !== "string" || typeof toId !== "string") {
-    return Response.json({ error: "invalid ids" }, { status: 400 });
+  if (
+    typeof toId !== "string" ||
+    toId.length === 0 ||
+    toId.length > MAX_ID ||
+    toId === fromId
+  ) {
+    return Response.json({ error: "invalid toId" }, { status: 400 });
   }
   if (typeof type !== "string" || !VALID_TYPES.includes(type as SignalType)) {
     return Response.json({ error: "invalid type" }, { status: 400 });
