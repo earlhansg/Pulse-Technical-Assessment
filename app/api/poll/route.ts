@@ -4,6 +4,7 @@ import { STALE_MS, SIGNAL_TTL_MS } from "@/lib/presence";
 import { rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
 import type { PollResponse } from "@/lib/types";
+import type { Signal as SignalRow } from "@prisma/client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,80 +29,53 @@ export async function GET(request: NextRequest) {
   const staleCutoff = new Date(now - STALE_MS);
   const signalCutoff = new Date(now - SIGNAL_TTL_MS);
 
-  // 1) Heartbeat — refresh lastSeen for the caller only. Refreshing every row
-  // would keep users whose tab died alive forever, since the reaper below
-  // would never find a stale row. The count tells the caller whether its row
-  // still exists (another poll may have reaped it since the lookup above).
-  const { count } = await prisma.presence.updateMany({
-    where: { id },
-    data: { lastSeen: new Date(now) },
-  });
-
-  // 2) Reap stale presence rows and orphaned signals (independent writes —
-  // no atomicity needed, and avoids transactions over a PgBouncer pooler).
-  // Each reaped user's chat partner is freed too, or they'd stay busy forever.
-  // The delete re-checks the cutoff so a user who heartbeated since our read
-  // survives, and only the partners of rows really gone are freed.
-  const stale = await prisma.presence.findMany({
-    where: { lastSeen: { lt: staleCutoff } },
-    select: { id: true },
-  });
-  if (stale.length > 0) {
-    const staleIds = stale.map((p) => p.id);
-    await prisma.presence.deleteMany({
-      where: { id: { in: staleIds }, lastSeen: { lt: staleCutoff } },
-    });
-    const survivors = await prisma.presence.findMany({
-      where: { id: { in: staleIds } },
-      select: { id: true },
-    });
-    const survived = new Set(survivors.map((p) => p.id));
-    const reapedIds = staleIds.filter((id) => !survived.has(id));
-    if (reapedIds.length > 0) {
-      // A crashed tab sends no leave beacon, so tell each partner here, the
-      // same way /api/leave does (#5).
-      const partners = await prisma.presence.findMany({
-        where: { partnerId: { in: reapedIds } },
-        select: { id: true, partnerId: true },
-      });
-      const ends = partners.flatMap(({ id: toId, partnerId: fromId }) =>
-        fromId ? [{ fromId, toId, type: "end", payload: null }] : [],
-      );
-      if (ends.length > 0) await prisma.signal.createMany({ data: ends });
-      await prisma.presence.updateMany({
-        where: { partnerId: { in: reapedIds } },
-        data: { busy: false, partnerId: null },
-      });
-    }
-  }
-  await prisma.signal.deleteMany({ where: { createdAt: { lt: signalCutoff } } });
-  // Rate counters whose window is over (#9), so the table never holds more than a minute's worth.
-  await prisma.rateLimit.deleteMany({ where: { expiresAt: { lt: new Date(now) } } });
-
-  // 3) Online peers, excluding self.
-  const peers = await prisma.presence.findMany({
-    where: {
-      id: { not: id },
-      lastSeen: { gte: staleCutoff },
-    },
-    select: { id: true, lat: true, lng: true, busy: true },
-  });
-
-  // 4) Drain this user's mailbox: read, then delete exactly what we read so a
-  // concurrently-inserted signal is never lost.
-  const inbox = await prisma.signal.findMany({
-    where: { toId: id },
-    orderBy: { createdAt: "asc" },
-  });
-  if (inbox.length > 0) {
-    await prisma.signal.deleteMany({
-      where: { id: { in: inbox.map((s) => s.id) } },
-    });
+  // The rest doesn't depend on each other, so it runs together (#12): a handshake is three mailbox
+  // trips, each waiting on a poll, and at ~250 ms per database round trip nine in a row made every
+  // trip take seconds. Separate statements, not a transaction (none over the PgBouncer pooler).
+  const results = await Promise.allSettled([
+    // 1) Heartbeat — refresh lastSeen for the caller only. Refreshing every row
+    // would keep users whose tab died alive forever, since the reaper below
+    // would never find a stale row. The count tells the caller whether its row
+    // still exists (another poll may have reaped it since the lookup above).
+    prisma.presence.updateMany({
+      where: { id },
+      data: { lastSeen: new Date(now) },
+    }),
+    reap(id, staleCutoff),
+    prisma.signal.deleteMany({ where: { createdAt: { lt: signalCutoff } } }),
+    // Rate counters whose window is over (#9), so the table never holds more than a minute's worth.
+    prisma.rateLimit.deleteMany({ where: { expiresAt: { lt: new Date(now) } } }),
+    // 3) Online peers, excluding self. The lastSeen filter already hides rows the reaper is removing.
+    prisma.presence.findMany({
+      where: {
+        id: { not: id },
+        lastSeen: { gte: staleCutoff },
+      },
+      select: { id: true, lat: true, lng: true, busy: true },
+    }),
+    drain(id),
+  ]);
+  const [heartbeat, reaped, , , peers, drained] = results;
+  // The drain deletes what it returns, so once it has run, those rows must reach the caller: a
+  // query beside it that failed degrades this poll instead of failing it, or an accept or offer
+  // would be gone and the handshake would hang until a timeout. A failed drain deleted nothing (one
+  // statement), and with nothing drained a failure fails the poll as before; the client retries.
+  const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+  if (drained.status === "rejected") throw drained.reason;
+  const inbox = drained.value;
+  if (failed.length > 0 && inbox.length === 0) throw failed[0];
+  for (const reason of failed) console.error("poll: side query failed after a drain", reason);
+  // The reaper just told this caller its partner is gone: deliver that now, not a poll later. If
+  // this second drain fails, the `end` simply waits in the mailbox for the next poll.
+  if (reaped.status === "fulfilled" && reaped.value.includes(id)) {
+    inbox.push(...(await drain(id).catch(() => [])));
   }
 
   const response: PollResponse = {
-    present: count > 0,
-    peers: peers.map((p) => ({
+    // A failed heartbeat says nothing about the row, which findCaller just saw: don't re-join.
+    present: heartbeat.status === "fulfilled" ? heartbeat.value.count > 0 : true,
+    // A failed peers read blanks the map for one poll, which beats losing the drained signals.
+    peers: (peers.status === "fulfilled" ? peers.value : []).map((p) => ({
       id: p.id,
       lat: p.lat,
       lng: p.lng,
@@ -118,4 +92,55 @@ export async function GET(request: NextRequest) {
   };
 
   return Response.json(response);
+}
+
+// 2) Reap stale presence rows (independent writes — no atomicity needed, and
+// avoids transactions over a PgBouncer pooler). Each reaped user's chat partner
+// is freed too, or they'd stay busy forever. The delete re-checks the cutoff so
+// a user who heartbeated since our read survives, and only the partners of rows
+// really gone are freed. The caller is never a candidate: its own heartbeat runs
+// alongside this, so its row may still look stale here (a paused tab).
+// Returns the partners that were sent an `end`.
+async function reap(callerId: string, staleCutoff: Date): Promise<string[]> {
+  const stale = await prisma.presence.findMany({
+    where: { id: { not: callerId }, lastSeen: { lt: staleCutoff } },
+    select: { id: true },
+  });
+  if (stale.length === 0) return [];
+  const staleIds = stale.map((p) => p.id);
+  await prisma.presence.deleteMany({
+    where: { id: { in: staleIds }, lastSeen: { lt: staleCutoff } },
+  });
+  const survivors = await prisma.presence.findMany({
+    where: { id: { in: staleIds } },
+    select: { id: true },
+  });
+  const survived = new Set(survivors.map((p) => p.id));
+  const reapedIds = staleIds.filter((id) => !survived.has(id));
+  if (reapedIds.length === 0) return [];
+  // A crashed tab sends no leave beacon, so tell each partner here, the
+  // same way /api/leave does (#5).
+  const partners = await prisma.presence.findMany({
+    where: { partnerId: { in: reapedIds } },
+    select: { id: true, partnerId: true },
+  });
+  const ends = partners.flatMap(({ id: toId, partnerId: fromId }) =>
+    fromId ? [{ fromId, toId, type: "end", payload: null }] : [],
+  );
+  if (ends.length > 0) await prisma.signal.createMany({ data: ends });
+  await prisma.presence.updateMany({
+    where: { partnerId: { in: reapedIds } },
+    data: { busy: false, partnerId: null },
+  });
+  return ends.map((e) => e.toId);
+}
+
+// 4) Drain this user's mailbox in one statement: DELETE … RETURNING removes and
+// returns the same rows at once, so a signal inserted meanwhile stays for the
+// next poll, and two overlapping polls can never both deliver one (#12). The id
+// is a bound parameter of the tagged template, never spliced into the SQL.
+function drain(toId: string) {
+  return prisma.$queryRaw<SignalRow[]>`
+    WITH d AS (DELETE FROM "Signal" WHERE "toId" = ${toId} RETURNING *)
+    SELECT * FROM d ORDER BY "createdAt" ASC`;
 }

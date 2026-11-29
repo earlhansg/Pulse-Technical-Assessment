@@ -220,6 +220,109 @@ describe("GET /api/poll", () => {
   });
 });
 
+// #12: every mailbox trip of a handshake waits on a poll, so a poll runs its independent queries
+// together, and its mailbox drain is one statement.
+describe("GET /api/poll round trips (#12)", () => {
+  beforeEach(() => {
+    db.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("an ordinary poll makes 3 database round trips: who, rate limit, then the rest together", async () => {
+    seed("alice");
+    seed("bob");
+    db.signalRows.push({ id: "s1", fromId: "bob", toId: "alice", type: "accept", payload: null, createdAt: new Date() });
+    db.rounds = 0;
+
+    const res = await pollAs("alice");
+
+    expect(res.signals.map((s) => s.id)).toEqual(["s1"]);
+    expect(res.peers.map((p) => p.id)).toEqual(["bob"]);
+    expect(db.rounds).toBe(3);
+  });
+
+  it("two overlapping polls deliver each signal exactly once", async () => {
+    seed("alice");
+    db.signalRows.push(
+      { id: "s1", fromId: "bob", toId: "alice", type: "offer", payload: "o", createdAt: new Date(T0) },
+      { id: "s2", fromId: "bob", toId: "alice", type: "ice", payload: "i", createdAt: new Date(T0 + 1) },
+    );
+
+    const [a, b] = await Promise.all([pollAs("alice"), pollAs("alice")]);
+
+    expect([...a.signals, ...b.signals].map((s) => s.id).sort()).toEqual(["s1", "s2"]);
+    expect(db.signalRows).toEqual([]);
+  });
+
+  it("returns the mailbox in the order it was sent", async () => {
+    seed("alice");
+    db.signalRows.push(
+      { id: "ice", fromId: "bob", toId: "alice", type: "ice", payload: "i", createdAt: new Date(T0 + 1) },
+      { id: "offer", fromId: "bob", toId: "alice", type: "offer", payload: "o", createdAt: new Date(T0) },
+    );
+
+    expect((await pollAs("alice")).signals.map((s) => s.id)).toEqual(["offer", "ice"]);
+  });
+
+  // The drain deletes as it reads, so once it ran, its rows must reach the caller even if a query
+  // beside it failed: otherwise an accept or offer is gone and the handshake hangs until a timeout.
+  it("a failing side query doesn't lose the signals the drain already removed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    seed("alice");
+    seed("bob");
+    db.signalRows.push({ id: "s1", fromId: "bob", toId: "alice", type: "accept", payload: null, createdAt: new Date() });
+    vi.spyOn(db.rateLimit, "deleteMany").mockRejectedValueOnce(new Error("connection reset"));
+    const findMany = db.presence.findMany.bind(db.presence);
+    vi.spyOn(db.presence, "findMany").mockImplementation(async (args) => {
+      if ((args?.where as { lastSeen?: { gte?: Date } })?.lastSeen?.gte) throw new Error("connection reset");
+      return findMany(args);
+    });
+
+    const res = await pollAs("alice");
+
+    expect(res.signals.map((s) => s.id)).toEqual(["s1"]);
+    expect(res.present).toBe(true);
+    expect(db.signalRows).toEqual([]);
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it("a failed drain fails the poll and leaves the mailbox as it was", async () => {
+    seed("alice");
+    db.signalRows.push({ id: "s1", fromId: "bob", toId: "alice", type: "accept", payload: null, createdAt: new Date() });
+    vi.spyOn(db, "$queryRaw").mockRejectedValueOnce(new Error("connection reset"));
+
+    await expect(pollRaw("alice")).rejects.toThrow("connection reset");
+    expect(db.signalRows.map((s) => s.id)).toEqual(["s1"]);
+  });
+
+  it("with nothing drained, a failing query still fails the poll, as before", async () => {
+    seed("alice");
+    vi.spyOn(db.rateLimit, "deleteMany").mockRejectedValueOnce(new Error("connection reset"));
+
+    await expect(pollRaw("alice")).rejects.toThrow("connection reset");
+  });
+
+  it("a caller silent past STALE_MS is never reaped by its own poll, however late its heartbeat lands", async () => {
+    seed("alice"); // alice's tab was paused, so her row is stale when she polls again
+    vi.setSystemTime(T0 + STALE_MS + 1);
+    const updateMany = db.presence.updateMany.bind(db.presence);
+    vi.spyOn(db.presence, "updateMany").mockImplementationOnce(async (args) => {
+      for (let i = 0; i < 50; i++) await Promise.resolve(); // the heartbeat is the slowest query
+      return updateMany(args);
+    });
+
+    const res = await pollAs("alice");
+
+    expect(res.present).toBe(true);
+    expect(db.presenceRows.map((r) => r.id)).toEqual(["alice"]);
+  });
+});
+
 describe("GET /api/poll rate limit (#9)", () => {
   beforeEach(() => {
     db.reset();
