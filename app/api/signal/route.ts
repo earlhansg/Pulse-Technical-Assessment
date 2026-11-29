@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { bearerToken, findCaller } from "@/lib/session";
 import { DECLINE_OFFLINE, type SignalType } from "@/lib/types";
 
@@ -29,6 +30,9 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
   const fromId = caller.id;
+  // Before any write (#9), so a refused signal stores nothing and moves no flag.
+  const limit = await rateLimit("signal", fromId);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterS);
 
   let body: unknown;
   try {

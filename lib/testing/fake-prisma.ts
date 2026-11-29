@@ -25,6 +25,12 @@ export interface SignalRow {
   createdAt: Date;
 }
 
+export interface RateLimitRow {
+  key: string;
+  count: number;
+  expiresAt: Date;
+}
+
 const value = (v: unknown) => (v instanceof Date ? v.getTime() : v);
 
 function matches(row: object, where: Where = {}): boolean {
@@ -47,6 +53,7 @@ function matches(row: object, where: Where = {}): boolean {
 export function createFakePrisma() {
   const presenceRows: PresenceRow[] = [];
   const signalRows: SignalRow[] = [];
+  const rateLimitRows: RateLimitRow[] = [];
   let nextSignalId = 1;
 
   function removeWhere<T extends object>(rows: T[], where?: Where) {
@@ -63,9 +70,11 @@ export function createFakePrisma() {
   return {
     presenceRows,
     signalRows,
+    rateLimitRows,
     reset() {
       presenceRows.length = 0;
       signalRows.length = 0;
+      rateLimitRows.length = 0;
       nextSignalId = 1;
     },
     presence: {
@@ -122,6 +131,32 @@ export function createFakePrisma() {
       },
       async deleteMany({ where }: { where?: Where } = {}) {
         return removeWhere(signalRows, where);
+      },
+      async count({ where }: { where?: Where } = {}) {
+        return signalRows.filter((r) => matches(r, where)).length;
+      },
+    },
+    rateLimit: {
+      // Models the one upsert shape the limiter uses: create the counter, or increment it.
+      async upsert({
+        where,
+        create,
+        update,
+      }: {
+        where: { key: string };
+        create: RateLimitRow;
+        update: { count: { increment: number } };
+      }) {
+        const row = rateLimitRows.find((r) => r.key === where.key);
+        if (row) {
+          row.count += update.count.increment;
+          return { ...row };
+        }
+        rateLimitRows.push({ ...create });
+        return { ...create };
+      },
+      async deleteMany({ where }: { where?: Where } = {}) {
+        return removeWhere(rateLimitRows, where);
       },
     },
   };

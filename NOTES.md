@@ -20,7 +20,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #6 | 1 | Declining a stray request frees a user who is mid-call | fixed | `6fb3c97` |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | fixed | this commit (hash recorded with the verification) |
 | #8 | 3 | API trusts client-supplied session ids | fixed | `eb87f73` + this commit |
-| #9 | 3 | API has no rate limiting or abuse controls | open | — |
+| #9 | 3 | API has no rate limiting or abuse controls | in progress: rate limits done, mailbox cap next | this commit |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
 
@@ -86,7 +86,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | Rank | Issue | Severity | Status |
 |:--|:--|:--|:--|
 | 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | fixed |
-| 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | open |
+| 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | in progress |
 | 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | open |
 
 <!-- For each fixed item: what was done, and what is left and why. -->
@@ -105,7 +105,14 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
     - A late accept after a cancel (B's polling blocked so it never saw the cancel) was refused with 403, B showed "They stopped waiting.", and nobody stayed busy.
     - B closing its tab mid-chat (`pagehide`, beacon with the token in its body): A saw "Stranger disconnected." and B's dot left within ~3.5 s, not the reaper's 15 s.
     - A's polling blocked for 20 s: A was reaped, came back with the notice under a new handle at the identical coordinates, and then connected to B normally.
- and send requests (rate limits are #9). A request whose sender leaves still leaves a stale prompt (#16), which `pendingTo` now makes easy to fix.
+  - Still open, by design: anyone could still join as many times as they liked and send requests (rate limits are #9, below). A request whose sender leaves still leaves a stale prompt (#16), which `pendingTo` now makes easy to fix.
+
+- **Nothing limited how often anyone could call the API** (#9). Broken: no route counted calls. `/api/join` creates a dot for every call without a live session (`app/api/join/route.ts:52-62`), and a connected sender could store an unlimited number of 64 KB signals (`app/api/signal/route.ts:145`). The only throttle was the client's own 30 s re-join cap, which the server never enforced. Found: the issue's reproduction against the real route handlers (300 fabricated dots, 31 MB queued for one user). After #8 the "sender that never joined" case already gets 401. The fake dots, and the flood from a joined partner, still reproduced. Fixed:
+  - **Rate limits on the database.** `lib/rate-limit.ts` keeps a fixed 60 s window counter per route and caller in a new `RateLimit` table (generated migration). Each call is one atomic upsert (`INSERT … ON CONFLICT DO UPDATE`), so the limit holds across every serverless instance. Past the limit a route answers `429` with `Retry-After` before it writes anything. Per minute: join 30 per client IP, poll 90 per session (the client needs 40), signal 120 per session. The poll sweep reaps counters whose window is over.
+  - The join limit is keyed by a SHA-256 of the client IP (`x-real-ip`, else the first `x-forwarded-for` hop). Next 16 has no `request.ip`. The raw IP is never stored, and the hash lives for one window and isn't linked to any dot.
+  - The client needs no change: a refused poll is retried on the next tick, a refused request shows the existing "Couldn't send the request", and a refused join is retried by the 30 s re-join.
+  - Tests: `lib/rate-limit.test.ts` (window, reset, separate keys, IP hashing, the 429). `app/api/{join,poll,signal}/route.test.ts`: past the limit each route returns 429 and writes nothing (no dot, no heartbeat or drain, no signal or `pendingTo` change), another caller is unaffected, and the sweep reaps old counters. Each failed before the fix and passes after it.
+  - Needs `npx prisma db push` (or `prisma migrate deploy`) before deploying: one generated migration, `RateLimit`.
 
 ## Phase 4 — Make it better
 
@@ -121,9 +128,12 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 
 - **The session secret is a bearer token held in the tab's memory, not an HttpOnly cookie** (#8). A cookie is shared by every tab in a browser profile, so two tabs would collapse into one user fighting over one row and one mailbox. Today each tab is its own anonymous user, and a reload starts a new one, which fits "nothing persists". The trade-off: script running in the page could read the token. Pulse renders no HTML from users (React escapes chat text, the map markers are built without `innerHTML`), so that needs an XSS bug first. A random token with a hash in the database, rather than a signed token, needs no new secret on Vercel.
 
+- **Rate limits are counted in Postgres, not in memory or in a new service** (#9). An in-memory counter only sees one serverless instance, and Vercel runs many, so it limits nothing. Redis or Upstash would be a new external service, which the requirements rule out. The cost is one extra upsert per call, and a fixed window lets a burst of up to twice the limit through at a window edge, which is fine for abuse control. `/api/leave` is not limited: a session can only delete itself once, an unknown token writes nothing, and a refused tab-close beacon would leave a ghost dot for 15 s.
+
 ## Assumptions
 
 - Only findings reproduced against the real code are tracked as bugs or vulnerabilities. Suspicions that weren't reproduced are listed as open questions, never as confirmed issues.
+- The client IP headers are set by Vercel, so the join limit is only as strong as the proxy in front. Run elsewhere, a client can send its own `x-forwarded-for` and get a new bucket for every call. Locally there is no header, so every local client shares one bucket.
 - Video-call flows (camera/mic) were not covered by the automated harness. They are checked manually with two browsers.
 - Chat text length is not capped yet (#2 kept to its acceptance criteria). A very long message would fail to send and a stranger could send a large frame. Left for the Phase 3 review.
 - Suspected but **not** reproduced, so not ticketed: recovering a user's real location by averaging dot offsets across sessions (sessions can't be linked), and call hijack through a forged SDP offer (forging signals is proven in #8, this impact was not).

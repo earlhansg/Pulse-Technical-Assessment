@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import type { FakePrisma } from "@/lib/testing/fake-prisma";
+import { RATE_LIMITS } from "@/lib/rate-limit";
 import { authAs, tokenHashFor } from "@/lib/testing/tokens";
 import { DECLINE_OFFLINE } from "@/lib/types";
 import { POST } from "./route";
@@ -395,5 +396,47 @@ describe("POST /api/signal connection gate (#8)", () => {
   it("a signal to someone who is gone is refused", async () => {
     seed("alice");
     expect((await send({ fromId: "alice", toId: "bob", type: "end" })).status).toBe(403);
+  });
+});
+
+describe("POST /api/signal rate limit (#9)", () => {
+  const T0 = new Date("2026-11-29T12:00:00Z").getTime();
+
+  beforeEach(() => {
+    db.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const row = (id: string) => db.presenceRows.find((r) => r.id === id);
+
+  it("past the limit a signal gets 429, stores nothing and leaves pendingTo alone", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    for (let i = 0; i < RATE_LIMITS.signal; i++) {
+      expect((await send({ fromId: "alice", toId: "bob", type: "request" })).status).toBe(200);
+      db.signalRows.length = 0; // bob drains his mailbox, so only the rate limit is in play
+    }
+
+    const res = await send({ fromId: "alice", toId: "carol", type: "request" });
+
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "too many requests" });
+    expect(db.signalRows).toEqual([]);
+    expect(row("alice")!.pendingTo).toBe("bob");
+  });
+
+  it("one sender's limit doesn't block another sender", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    for (let i = 0; i <= RATE_LIMITS.signal; i++) {
+      await send({ fromId: "alice", toId: "bob", type: "request" });
+      db.signalRows.length = 0;
+    }
+
+    expect((await send({ fromId: "carol", toId: "bob", type: "request" })).status).toBe(200);
   });
 });
