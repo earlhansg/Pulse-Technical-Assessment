@@ -20,6 +20,7 @@ function seed(id: string, partnerId: string | null = null) {
     lng: -0.1,
     busy: partnerId !== null,
     partnerId,
+    pendingTo: null,
     lastSeen: new Date(),
   });
 }

@@ -14,7 +14,7 @@ vi.mock("@/lib/prisma", async () => {
 const db = prisma as unknown as FakePrisma;
 
 function seed(id: string, busy = false) {
-  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, lastSeen: new Date() });
+  db.presenceRows.push({ id, tokenHash: tokenHashFor(id), lat: 51.5, lng: -0.1, busy, partnerId: null, pendingTo: null, lastSeen: new Date() });
 }
 
 function post(body: Record<string, unknown>, headers: Record<string, string> = {}) {
@@ -184,14 +184,13 @@ describe("POST /api/signal busy lifecycle", () => {
     seed("bob");
     seed("carol");
     // alice gave up on bob and is now chatting with carol; bob's accept lands late.
-    await connect("alice", "carol");
-    await send({ fromId: "bob", toId: "alice", type: "accept" });
-
-    expect(row("alice")).toMatchObject({ busy: true, partnerId: "carol" });
-
-    // alice's client answers the stray accept with end, which frees only bob.
+    await send({ fromId: "alice", toId: "bob", type: "request" });
     await send({ fromId: "alice", toId: "bob", type: "end" });
+    await connect("alice", "carol");
+    const res = await send({ fromId: "bob", toId: "alice", type: "accept" });
 
+    // alice has no request out to bob any more, so the accept is refused outright (#8).
+    expect(res.status).toBe(403);
     expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
     expect(row("alice")).toMatchObject({ busy: true, partnerId: "carol" });
     expect(row("carol")).toMatchObject({ busy: true, partnerId: "alice" });
@@ -257,5 +256,144 @@ describe("POST /api/signal caller identity (#8)", () => {
     const res = await send({ fromId: "alice", toId: "alice", type: "request" });
     expect(res.status).toBe(400);
     expect(db.signalRows).toEqual([]);
+  });
+});
+
+// Signals are only accepted between users with a pending request or an active chat (#8).
+describe("POST /api/signal connection gate (#8)", () => {
+  beforeEach(() => db.reset());
+
+  const row = (id: string) => db.presenceRows.find((r) => r.id === id);
+  const pair = (a: string, b: string) => {
+    Object.assign(row(a)!, { busy: true, partnerId: b });
+    Object.assign(row(b)!, { busy: true, partnerId: a });
+  };
+
+  it("the whole flow works: request, accept, offer/answer/ice both ways, end", async () => {
+    seed("alice");
+    seed("bob");
+
+    const steps: [string, string, string][] = [
+      ["alice", "bob", "request"],
+      ["bob", "alice", "accept"],
+      ["alice", "bob", "offer"],
+      ["bob", "alice", "answer"],
+      ["alice", "bob", "ice"],
+      ["bob", "alice", "ice"],
+      ["bob", "alice", "end"],
+    ];
+    for (const [fromId, toId, type] of steps) {
+      const res = await send({ fromId, toId, type, payload: type === "request" ? undefined : "x" });
+      expect([type, res.status]).toEqual([type, 200]);
+    }
+    expect(db.signalRows.map((s) => s.type)).toEqual(steps.map(([, , t]) => t));
+    expect(row("alice")).toMatchObject({ busy: false, partnerId: null, pendingTo: null });
+  });
+
+  it("a request can be declined by its target, and a cancelled one can't be accepted", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+    expect((await send({ fromId: "bob", toId: "alice", type: "decline" })).status).toBe(200);
+    expect(row("alice")).toMatchObject({ pendingTo: null });
+
+    // carol cancels (her 30 s timer or the Cancel button), then bob's accept lands.
+    await send({ fromId: "carol", toId: "bob", type: "request" });
+    expect((await send({ fromId: "carol", toId: "bob", type: "end" })).status).toBe(200);
+    expect((await send({ fromId: "bob", toId: "carol", type: "accept" })).status).toBe(403);
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+    expect(row("carol")).toMatchObject({ busy: false, partnerId: null });
+  });
+
+  it("a request auto-declined because the target is busy leaves nothing pending", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    pair("bob", "carol");
+
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+
+    expect(row("alice")).toMatchObject({ pendingTo: null });
+  });
+
+  // Abuse cases 3 and 6: a joined user who is not in the chat can't end it, flip busy flags or
+  // inject WebRTC signaling into it, whatever the body says.
+  it.each(["accept", "decline", "end", "offer", "answer", "ice"])(
+    "%s from a joined stranger to someone mid-call is refused and changes nothing",
+    async (type) => {
+      seed("alice");
+      seed("bob");
+      seed("mallory");
+      pair("alice", "bob");
+
+      const res = await send({ fromId: "mallory", toId: "bob", type, payload: "x" });
+
+      expect(res.status).toBe(403);
+      expect(row("alice")).toMatchObject({ busy: true, partnerId: "bob" });
+      expect(row("bob")).toMatchObject({ busy: true, partnerId: "alice" });
+      expect(row("mallory")).toMatchObject({ busy: false, partnerId: null });
+      expect(db.signalRows).toEqual([]);
+    },
+  );
+
+  it("a joined stranger can't pair two idle users by accepting for them", async () => {
+    seed("alice");
+    seed("bob");
+    seed("mallory");
+
+    expect((await send({ fromId: "mallory", toId: "alice", type: "accept" })).status).toBe(403);
+    expect(db.presenceRows.every((r) => !r.busy && r.partnerId === null)).toBe(true);
+  });
+
+  it("offer/answer/ice need an active chat, not just a pending request", async () => {
+    seed("alice");
+    seed("bob");
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+
+    expect((await send({ fromId: "alice", toId: "bob", type: "offer", payload: "x" })).status).toBe(403);
+  });
+
+  // Only one side records the pair when a late accept found the requester already in another chat.
+  it("a one-sided pairing can end, but can't send WebRTC signaling into the other chat", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    pair("alice", "carol");
+    Object.assign(row("bob")!, { busy: true, partnerId: "alice" });
+
+    expect((await send({ fromId: "bob", toId: "alice", type: "offer", payload: "x" })).status).toBe(403);
+    expect((await send({ fromId: "alice", toId: "bob", type: "end" })).status).toBe(200);
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "carol" });
+  });
+
+  // The target answers a request with decline; `end` is only for the requester and for partners.
+  it("the target of a request can't end it, only decline it", async () => {
+    seed("alice");
+    seed("bob");
+    await send({ fromId: "alice", toId: "bob", type: "request" });
+
+    expect((await send({ fromId: "bob", toId: "alice", type: "end" })).status).toBe(403);
+    expect((await send({ fromId: "bob", toId: "alice", type: "decline" })).status).toBe(200);
+  });
+
+  it("accepting someone voids your own earlier request, even if its cancel was lost", async () => {
+    seed("alice");
+    seed("bob");
+    seed("carol");
+    await send({ fromId: "alice", toId: "bob", type: "request" }); // alice's cancel never arrives
+    await send({ fromId: "carol", toId: "alice", type: "request" });
+    await send({ fromId: "alice", toId: "carol", type: "accept" });
+
+    expect((await send({ fromId: "bob", toId: "alice", type: "accept" })).status).toBe(403);
+    expect(row("alice")).toMatchObject({ busy: true, partnerId: "carol", pendingTo: null });
+    expect(row("bob")).toMatchObject({ busy: false, partnerId: null });
+  });
+
+  it("a signal to someone who is gone is refused", async () => {
+    seed("alice");
+    expect((await send({ fromId: "alice", toId: "bob", type: "end" })).status).toBe(403);
   });
 });

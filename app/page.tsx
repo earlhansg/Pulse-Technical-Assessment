@@ -89,8 +89,9 @@ export default function Home() {
 
   function startPeer(peerId: string, initiator: boolean) {
     // The connection dropped on its own (the stranger hung up, or the network failed). Send `end`
-    // anyway: it frees both users on the server if the stranger's leave never arrived, and it is
-    // a no-op for a pair that is already free. A late callback from an old session is ignored.
+    // anyway: it frees both users on the server if the stranger's leave never arrived, and the
+    // server refuses it for a pair that is already free. A late callback from an old session is
+    // ignored.
     const drop = (message: string) => {
       if (peerRef.current !== ps) return;
       void signal(peerId, "end");
@@ -154,7 +155,14 @@ export default function Home() {
   function requestConnection(peerId: string) {
     if (connRef.current.kind !== "idle") return;
     setConn({ kind: "requesting", peerId });
-    void signal(peerId, "request");
+    // Refused when our session is gone (reaped, re-join pending): don't sit on
+    // "Requesting…" for the full timeout.
+    void signal(peerId, "request").then((ok) => {
+      const c = connRef.current;
+      if (!ok && c.kind === "requesting" && c.peerId === peerId) {
+        teardown("Couldn't send the request. Try again in a moment.");
+      }
+    });
     requestTimer.current = setTimeout(() => {
       if (
         connRef.current.kind === "requesting" &&
@@ -177,8 +185,16 @@ export default function Home() {
     if (connRef.current.kind !== "incoming") return;
     const peerId = connRef.current.peerId;
     startPeer(peerId, false);
-    void signal(peerId, "accept");
     setConn({ kind: "connecting", peerId });
+    // The server refuses an accept once the requester stopped waiting (cancel
+    // or timeout, #8). Their `end` usually gets here first; if not, don't sit
+    // on "Connecting…".
+    void signal(peerId, "accept").then((ok) => {
+      const c = connRef.current;
+      if (!ok && c.kind === "connecting" && c.peerId === peerId) {
+        teardown("They stopped waiting.");
+      }
+    });
   }
 
   function declineIncoming() {

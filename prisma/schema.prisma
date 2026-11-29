@@ -24,6 +24,9 @@ model Presence {
   // The other peer's id while busy (null when free), so the server can free
   // the partner when this user ends the chat, leaves or is reaped.
   partnerId String?
+  // Who this user has a request out to (null when none), so the server only
+  // accepts that user's accept or decline, and the requester's cancel (#8).
+  pendingTo String?
   lastSeen  DateTime
 
   @@index([lastSeen])

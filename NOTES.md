@@ -19,7 +19,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #5 | 1 | Partner hang-up shows "Connection failed" only after ~16 s | fixed | `30820aa` + the client fix after it |
 | #6 | 1 | Declining a stray request frees a user who is mid-call | fixed | `6fb3c97` |
 | #7 | 1 | Missing Mapbox token shows a broken map instead of the setup hint | fixed | this commit (hash recorded with the verification) |
-| #8 | 3 | API trusts client-supplied session ids | in progress: server-issued sessions done, signal gate next | this commit |
+| #8 | 3 | API trusts client-supplied session ids | fixed | `eb87f73` + this commit |
 | #9 | 3 | API has no rate limiting or abuse controls | open | — |
 | #10 | 3 | Upgrade Next.js to 16.4.6 (audit hygiene) | open | — |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | open | — |
@@ -85,7 +85,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 
 | Rank | Issue | Severity | Status |
 |:--|:--|:--|:--|
-| 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | in progress |
+| 1 | Client-supplied session ids are trusted: anyone can read another user's mailbox, forge signals, move or kick them (#8) | High | fixed |
 | 2 | No rate limiting or abuse controls: mailbox spam, fake dots (#9) | Medium | open |
 | 3 | `next@16.2.7` audit advisories; no exploit path in Pulse shown, so treated as hygiene (#10) | Medium | open |
 
@@ -95,7 +95,10 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - **Server-issued sessions.** `/api/join` now creates the session. It returns a random 256-bit token once, and stores only its SHA-256 (`Presence.tokenHash`, generated migration). Every route works out the caller from that token (`Authorization: Bearer`, or the leave beacon's body, since a beacon can't set headers) and ignores any id in the request. `Presence.id` is now a public handle the server generates, which peers see on the map and which grants nothing. The server sets `fromId` on every signal. A join without a live token always gets a new session, so joining "as" someone can't touch their dot.
   - A reaped tab's token dies with its row, so its next poll gets 401 and the client re-joins. It keeps the dot it had (`restore: true`), so the #3 rule still holds: a re-join never draws a new offset.
   - Tests: `lib/session.test.ts`, plus each abuse case as a regression test in `app/api/{poll,join,leave,signal}/route.test.ts`. Each failed before the fix and passes after it. The existing route tests now call as a user through a token (`lib/testing/tokens.ts`) instead of naming an id. One existing expectation changed meaning: a reaped caller now gets 401 instead of `present: false`.
-  - Needs `npx prisma db push` (or `prisma migrate deploy`) before deploying.
+  - **Signals only between connected users.** Even with server-set senders, any joined user could still send `end`, `decline`, `accept` or WebRTC signaling to anyone. The server only remembered active chats (`partnerId`), and a request left no trace once it was delivered. `Presence.pendingTo` now records who each user has a request out to. `/api/signal` accepts `accept` only from the user who was asked, `offer`/`answer`/`ice` only between partners, and `decline`/`end` only along a pending request or a chat. Anything else gets 403 and writes nothing. Each allowance is a path the client really takes: the requester's cancel and 30 s timeout, the #6 auto-decline, and the `end` that answers a late accept. An accept that arrives after the requester gave up is now refused outright, so the accepter is never marked busy. Their client shows "They stopped waiting." if the requester's `end` hasn't already closed the prompt. Accepting someone also voids your own earlier request, in case its cancel was lost. A request refused because your session is gone (between a reap and the re-join) says so at once instead of waiting 30 s.
+  - Tests: `app/api/signal/route.test.ts` checks the full request → accept → offer/answer/ice → end flow, decline and cancel, a stranger's every signal type into someone else's chat, a stranger pairing two idle users, and a one-sided pair (from a late accept) that can end but not inject signaling. The abuse cases failed before the fix and pass after it. A mutation check of each rule turns at least one test red.
+  - Needs `npx prisma db push` (or `prisma migrate deploy`) before deploying: two generated migrations, `tokenHash` and `pendingTo`.
+  - Still open, by design: anyone can still join as many times as they like and send requests (rate limits are #9). A request whose sender leaves still leaves a stale prompt (#16), which `pendingTo` now makes easy to fix.
 
 ## Phase 4 — Make it better
 
