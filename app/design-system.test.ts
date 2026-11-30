@@ -232,6 +232,75 @@ describe("safe areas on a phone with a notch (#37)", () => {
   });
 });
 
+describe("tap targets on a phone (#37)", () => {
+  const noop = () => {};
+  const controls = (html: string) => html.match(/<(?:button|input)\b[^>]*>/g) ?? [];
+  const classes = (tag: string) => (tag.match(/class="([^"]*)"/)?.[1] ?? "").split(/\s+/);
+
+  it("every chat, status and prompt control is at least 44 px tall", () => {
+    const chat = renderToStaticMarkup(
+      createElement(ChatPanel, {
+        peerId: "p",
+        messages: [{ id: 1, mine: false, text: "hi" }],
+        connected: true,
+        videoBusy: false,
+        onSend: noop,
+        onStartVideo: noop,
+        onEnd: noop,
+      }),
+    );
+    const status = renderToStaticMarkup(
+      createElement(StatusLayer, {
+        notice: null,
+        request: { startedAt: 0 },
+        videoWaiting: false,
+        onCancel: noop,
+      }),
+    );
+    const prompt = renderToStaticMarkup(
+      createElement(ConnectionPrompt, {
+        title: "t",
+        acceptLabel: "Accept",
+        declineLabel: "Decline",
+        onAccept: noop,
+        onDecline: noop,
+      }),
+    );
+    const tags = [...controls(chat), ...controls(status), ...controls(prompt)];
+    // Video, End, the message input and Send; Cancel; Decline and Accept.
+    expect(tags.length).toBeGreaterThanOrEqual(7);
+    const small = tags.filter((t) => !classes(t).includes("min-h-11"));
+    expect(small).toEqual([]);
+  });
+
+  it("the video and entry buttons stay at 48 px (py-3 at the base text size)", () => {
+    const video = renderToStaticMarkup(
+      createElement(VideoPanel, { localStream: null, remoteStream: null, onEnd: noop }),
+    );
+    const gate = renderToStaticMarkup(
+      createElement(EntryGateView, { status: "idle", error: null, onEnter: noop }),
+    );
+    const tags = [...controls(video), ...controls(gate)];
+    expect(tags).toHaveLength(4);
+    for (const t of tags) {
+      expect(classes(t)).toContain("py-3");
+      expect(classes(t).some((c) => /^text-(?:xs|sm)$/.test(c))).toBe(false);
+    }
+  });
+
+  it("a peer dot's hit area is 44 px, though the dot you see stays 14 px", () => {
+    const css = read("app/globals.css");
+    const root = css.match(/\.pulse-dot\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(root).toMatch(/width:\s*44px/);
+    expect(root).toMatch(/height:\s*44px/);
+    const core = css.match(/\.pulse-dot-core\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(core).toMatch(/width:\s*14px/);
+    // The focus ring hugs the visible dot, not the larger invisible hit area.
+    const focus = css.match(/\.pulse-dot:focus-visible\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(focus).toMatch(/outline-offset:\s*-8px/);
+  });
+});
+
 describe("shared floating surface", () => {
   const noop = () => {};
 

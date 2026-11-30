@@ -56,7 +56,7 @@ function RequestCard({ startedAt, onCancel }: { startedAt: number; onCancel: () 
         <span aria-hidden="true" className="tabular-nums text-fg-muted">{left} s</span>
         <button
           onClick={onCancel}
-          className="rounded-pill bg-control px-3 py-1 text-xs hover:bg-control-hover"
+          className="min-h-11 rounded-pill bg-control px-4 py-1 text-xs hover:bg-control-hover"
         >
           Cancel
         </button>

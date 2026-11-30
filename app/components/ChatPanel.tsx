@@ -95,7 +95,7 @@ export default function ChatPanel({
             type="button"
             onClick={onStartVideo}
             disabled={!connected || videoBusy}
-            className="inline-flex items-center gap-1.5 rounded-pill border border-line-strong px-3 py-1.5 text-sm hover:border-line-hover disabled:opacity-40"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-pill border border-line-strong px-3 py-1.5 text-sm hover:border-line-hover disabled:opacity-40"
           >
             <VideoIcon />
             <span>Video</span>
@@ -103,7 +103,7 @@ export default function ChatPanel({
           <button
             type="button"
             onClick={requestEnd}
-            className="inline-flex items-center gap-1.5 rounded-pill bg-danger px-3 py-1.5 text-sm font-medium text-on-danger hover:bg-danger-hover"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-pill bg-danger px-3 py-1.5 text-sm font-medium text-on-danger hover:bg-danger-hover"
           >
             <EndIcon />
             <span>End</span>
@@ -146,12 +146,12 @@ export default function ChatPanel({
           placeholder={connected ? "Type a message…" : "Connecting…"}
           disabled={!connected}
           aria-label="Message"
-          className="flex-1 rounded-pill bg-surface px-4 py-2 text-sm placeholder:text-fg-muted disabled:opacity-50"
+          className="min-h-11 flex-1 rounded-pill bg-surface px-4 py-2 text-sm placeholder:text-fg-muted disabled:opacity-50"
         />
         <button
           type="submit"
           disabled={!connected || !draft.trim()}
-          className="rounded-pill bg-accent px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-40"
+          className="min-h-11 rounded-pill bg-accent px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-40"
         >
           Send
         </button>
