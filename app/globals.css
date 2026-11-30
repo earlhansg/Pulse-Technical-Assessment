@@ -90,6 +90,16 @@ body {
   color: var(--color-fg);
 }
 
+/* One keyboard focus ring for every button, input, dot and the map canvas (#32). In the base
+   layer, so a component can still swap it with a `focus-visible:` utility. :focus-visible keeps
+   it off mouse clicks on buttons; inputs show it on any focus, which is where you type. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
 /* Live user dots on the map. Mapbox owns the marker root (.pulse-dot): it sets its transform,
    and on a globe its opacity and pointer-events. So the root is only a 24px hit area and focus
    ring, and everything you see is on .pulse-dot-core, coloured per peer through `color`. */

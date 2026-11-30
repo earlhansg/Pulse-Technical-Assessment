@@ -95,7 +95,7 @@ export default function ChatPanel({
           onChange={(e) => setDraft(e.target.value)}
           placeholder={connected ? "Type a message…" : "Connecting…"}
           disabled={!connected}
-          className="flex-1 rounded-pill bg-surface px-4 py-2 text-sm outline-none placeholder:text-fg-muted focus:ring-1 focus:ring-accent disabled:opacity-50"
+          className="flex-1 rounded-pill bg-surface px-4 py-2 text-sm placeholder:text-fg-muted disabled:opacity-50"
         />
         <button
           type="submit"
