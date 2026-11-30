@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import ChatPanel from "@/app/components/ChatPanel";
 import ConnectionPrompt from "@/app/components/ConnectionPrompt";
+import StatusLayer from "@/app/components/StatusLayer";
 
 // Styling has no runtime surface in node, so these tests read the sources. They guard the
 // visual system (#29): every colour comes from a token in app/globals.css, and everything
@@ -77,6 +78,16 @@ describe("design tokens", () => {
     // Same specificity as the base `.pulse-dot` rule, so it only wins if it comes after it.
     expect(at).toBeGreaterThan(css.indexOf(".pulse-dot {"));
   });
+
+  it("reduced motion shows a toast without sliding it in", () => {
+    const css = read("app/globals.css");
+    const at = css.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(css).toMatch(/\.status-toast\s*\{[^}]*animation:\s*var\(--animate-toast-in\)/);
+    expect(css.slice(at)).toMatch(/\.status-toast\s*\{[^}]*animation:\s*none/);
+    expect(at).toBeGreaterThan(css.indexOf(".status-toast {"));
+    // The toast leaves by unmounting, so there is no exit animation to stop.
+    expect(read("app/components/StatusLayer.tsx")).toContain('"status-toast');
+  });
 });
 
 describe("shared floating surface", () => {
@@ -106,9 +117,17 @@ describe("shared floating surface", () => {
     expect(chat).toContain("surface-float");
   });
 
-  it("the page pills and the online count use surface-float", () => {
-    // Notice, request pill and video-wait pill.
-    expect(pageRender().match(/surface-float/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+  it("the status cards, the toast and the online count use surface-float", () => {
+    // Request card, video-wait card and toast, all drawn by StatusLayer since #30.
+    const status = renderToStaticMarkup(
+      createElement(StatusLayer, {
+        notice: { id: 1, text: "n", type: "info" },
+        request: { startedAt: 0 },
+        videoWaiting: true,
+        onCancel: noop,
+      }),
+    );
+    expect(status.match(/surface-float/g)?.length ?? 0).toBe(3);
     // Anchored to the count's own element: the setup hint above it also uses the surface.
     expect(read("app/components/WorldMap.tsx")).toMatch(
       /className="[^"]*\bsurface-float\b[^"]*">\s*\{peers\.length\} online/,

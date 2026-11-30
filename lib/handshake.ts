@@ -48,6 +48,9 @@ export class EarlySignals {
 
 export type ConnKind = "idle" | "requesting" | "incoming" | "connecting" | "connected";
 
+// Also shown when the data channel closes on a hang-up (app/page.tsx), so both say the same.
+export const PARTNER_LEFT = "They left the chat.";
+
 export type EndOutcome =
   | { action: "ignore" }
   | { action: "close"; notice: string | null } // the prompt, back to the map
@@ -71,5 +74,5 @@ export function endOutcome(
     // is a hang-up from an earlier chat that landed late, and must not cancel the new request.
     return offline ? { action: "teardown", notice: "They went offline." } : { action: "ignore" };
   }
-  return { action: "teardown", notice: "Stranger disconnected." };
+  return { action: "teardown", notice: PARTNER_LEFT };
 }
