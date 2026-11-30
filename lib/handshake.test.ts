@@ -110,7 +110,7 @@ describe("endOutcome", () => {
     for (const payload of [null, OFFLINE_REASON]) {
       expect(endOutcome("connected", "bob", "bob", payload)).toEqual({
         action: "teardown",
-        notice: "Stranger disconnected.",
+        notice: "They left the chat.",
       });
       expect(endOutcome("connecting", "bob", "bob", payload).action).toBe("teardown");
     }

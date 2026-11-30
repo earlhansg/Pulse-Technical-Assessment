@@ -6,11 +6,18 @@ import WorldMap from "./components/WorldMap";
 import ConnectionPrompt from "./components/ConnectionPrompt";
 import ChatPanel, { type ChatMessage } from "./components/ChatPanel";
 import VideoPanel from "./components/VideoPanel";
+import StatusLayer from "./components/StatusLayer";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
 import { REQUEST_TIMEOUT_MS, nextPollDelay, shouldRejoin } from "@/lib/presence";
-import { EarlySignals, endOutcome } from "@/lib/handshake";
+import { EarlySignals, PARTNER_LEFT, endOutcome } from "@/lib/handshake";
 import { createPollLoop } from "@/lib/poll-loop";
+import {
+  createNoticeQueue,
+  type Notice,
+  type NoticeQueue,
+  type NoticeType,
+} from "@/lib/notice-queue";
 import {
   OFFLINE_REASON,
   type PeerDot,
@@ -18,9 +25,14 @@ import {
   type SignalType,
 } from "@/lib/types";
 
+// Notice copy shared by more than one path. One voice for every status message (#30): plain,
+// "they" for the stranger, what happened and, where useful, what to do next.
+const LOST = "Connection lost. Check your network and try again.";
+const NO_CAMERA = "Couldn't start your camera. Check its permission.";
+
 type Conn =
   | { kind: "idle" }
-  | { kind: "requesting"; peerId: string }
+  | { kind: "requesting"; peerId: string; startedAt: number } // startedAt: for the countdown
   | { kind: "incoming"; peerId: string }
   | { kind: "connecting"; peerId: string }
   | { kind: "connected"; peerId: string };
@@ -35,7 +47,7 @@ export default function Home() {
   const tokenRef = useRef<string | null>(null);
   const [peers, setPeers] = useState<PeerDot[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [myLocation, setMyLocation] = useState<{ lat: number; lng: number } | null>(
@@ -70,16 +82,24 @@ export default function Home() {
     return token ? sendSignal(token, toId, type, payload) : Promise.resolve(false);
   }
 
-  function showNotice(text: string) {
-    setNotice(text);
-    window.setTimeout(() => setNotice(null), 3500);
+  // Queued, so each notice is shown for its full time (#30). Created in an effect so it is
+  // disposed on unmount, with its timer.
+  const notices = useRef<NoticeQueue | null>(null);
+  useEffect(() => {
+    const queue = createNoticeQueue(setNotice);
+    notices.current = queue;
+    return () => queue.dispose();
+  }, []);
+
+  function showNotice(text: string, type: NoticeType = "info") {
+    notices.current?.push(text, type);
   }
 
   function addMessage(mine: boolean, text: string) {
     setMessages((prev) => [...prev, { id: msgId.current++, mine, text }]);
   }
 
-  function teardown(message?: string) {
+  function teardown(message?: string, type?: NoticeType) {
     if (requestTimer.current) clearTimeout(requestTimer.current);
     peerRef.current?.close();
     peerRef.current = null;
@@ -89,7 +109,7 @@ export default function Home() {
     setVideo("none");
     setMessages([]);
     setConn({ kind: "idle" });
-    if (message) showNotice(message);
+    if (message) showNotice(message, type);
   }
 
   // `ready` resolves once the server will take our WebRTC signaling to this peer: our request
@@ -100,10 +120,10 @@ export default function Home() {
     // anyway: it frees both users on the server if the stranger's leave never arrived, and the
     // server refuses it for a pair that is already free. A late callback from an old session is
     // ignored.
-    const drop = (message: string) => {
+    const drop = (message: string, type: NoticeType) => {
       if (peerRef.current !== ps) return;
       void signal(peerId, "end");
-      teardown(message);
+      teardown(message, type);
     };
     const ps: PeerSession = new PeerSession(initiator, {
       onSignal: (type: DescType, payload: string) => {
@@ -115,13 +135,14 @@ export default function Home() {
       onControl: (ctrl) => handleControl(ctrl),
       onRemoteStream: (stream) => setRemoteStream(stream),
       onConnectionState: (state) => {
-        if (state === "failed") drop("Connection failed (network).");
+        if (state === "failed") drop(LOST, "warning");
       },
       onChannelOpen: () => {
         setConn({ kind: "connected", peerId });
       },
       onChannelClose: (peerHungUp) => {
-        drop(peerHungUp ? "Stranger disconnected." : "Connection failed (network).");
+        if (peerHungUp) drop(PARTNER_LEFT, "info");
+        else drop(LOST, "warning");
       },
     });
     peerRef.current = ps;
@@ -144,14 +165,14 @@ export default function Home() {
             .catch(() => {
               setVideo("none");
               ps.sendControl("video-end");
-              showNotice("Camera unavailable.");
+              showNotice(NO_CAMERA, "warning");
             });
         }
         break;
       case "video-decline":
         if (videoRef.current === "requesting") {
           setVideo("none");
-          showNotice("Video declined.");
+          showNotice("They declined video. You can keep chatting.");
         }
         break;
       case "video-end":
@@ -165,7 +186,7 @@ export default function Home() {
 
   function requestConnection(peerId: string) {
     if (connRef.current.kind !== "idle") return;
-    setConn({ kind: "requesting", peerId });
+    setConn({ kind: "requesting", peerId, startedAt: Date.now() });
     // Our offer and ICE go out with the request (#24), so the target can answer the moment it
     // accepts. They wait for the request to land, as the server allows them only along it.
     const sent = signal(peerId, "request");
@@ -175,7 +196,7 @@ export default function Home() {
     void sent.then((ok) => {
       const c = connRef.current;
       if (!ok && c.kind === "requesting" && c.peerId === peerId) {
-        teardown("Couldn't send the request. Try again in a moment.");
+        teardown("Couldn't send the request. Try again in a moment.", "warning");
       }
     });
     requestTimer.current = setTimeout(() => {
@@ -184,7 +205,7 @@ export default function Home() {
         connRef.current.peerId === peerId
       ) {
         void signal(peerId, "end");
-        teardown("No answer.");
+        teardown(`No answer after ${REQUEST_TIMEOUT_MS / 1000} seconds. Try someone else.`);
       }
     }, REQUEST_TIMEOUT_MS);
   }
@@ -226,7 +247,7 @@ export default function Home() {
       accepted(ok);
       const c = connRef.current;
       if (!ok && c.kind === "connecting" && c.peerId === peerId) {
-        teardown("They stopped waiting.");
+        teardown("They're no longer waiting.");
       }
     });
   }
@@ -264,7 +285,7 @@ export default function Home() {
       .catch(() => {
         ps.sendControl("video-decline");
         setVideo("none");
-        showNotice("Camera unavailable.");
+        showNotice(NO_CAMERA, "warning");
       });
   }
 
@@ -319,7 +340,7 @@ export default function Home() {
           teardown(
             sig.payload === OFFLINE_REASON
               ? "They went offline."
-              : "Request declined.",
+              : "They declined. Try someone else.",
           );
         }
         break;
@@ -381,7 +402,7 @@ export default function Home() {
     if (!stored) return;
     tokenRef.current = stored.token;
     myDot.current = { lat: stored.lat, lng: stored.lng };
-    showNotice("You were offline for a moment and are back on the map.");
+    showNotice("You're back on the map after a brief disconnect.", "success");
   }
 
   const rejoinIfReapedRef = useRef(rejoinIfReaped);
@@ -425,7 +446,7 @@ export default function Home() {
   useEffect(() => {
     if (phase !== "live") return;
     // Close the peer first, so the stranger's data channel closes now and they see
-    // "Stranger disconnected." at once, without waiting for the leave's `end` (#5).
+    // "They left the chat." at once, without waiting for the leave's `end` (#5).
     const onLeave = () => {
       peerRef.current?.close();
       if (tokenRef.current) leave(tokenRef.current);
@@ -463,23 +484,12 @@ export default function Home() {
         canConnect={conn.kind === "idle"}
       />
 
-      {notice && (
-        <div className="absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-pill border surface-float px-4 py-2 text-sm text-fg">
-          {notice}
-        </div>
-      )}
-
-      {conn.kind === "requesting" && (
-        <div className="absolute left-1/2 top-20 z-30 flex -translate-x-1/2 items-center gap-3 rounded-pill border surface-float px-4 py-2 text-sm text-fg">
-          <span>Requesting connection…</span>
-          <button
-            onClick={cancelRequest}
-            className="rounded-pill bg-control px-3 py-1 text-xs hover:bg-control-hover"
-          >
-            Cancel
-          </button>
-        </div>
-      )}
+      <StatusLayer
+        notice={notice}
+        request={conn.kind === "requesting" ? { startedAt: conn.startedAt } : null}
+        videoWaiting={video === "requesting"}
+        onCancel={cancelRequest}
+      />
 
       {conn.kind === "incoming" && (
         <ConnectionPrompt
@@ -503,12 +513,6 @@ export default function Home() {
           onStartVideo={startVideoRequest}
           onEnd={endConnection}
         />
-      )}
-
-      {video === "requesting" && (
-        <div className="absolute bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-pill border surface-float px-4 py-2 text-sm text-fg">
-          Waiting for stranger to accept video…
-        </div>
       )}
 
       {video === "incoming" && (

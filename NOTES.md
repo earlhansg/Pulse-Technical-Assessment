@@ -27,6 +27,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #26 | 3 | A connection request expires on the server if its cancel is lost | fixed | this commit |
 | #16 | 1 | A request from someone who left leaves a stale prompt and a stuck "Connecting…" | fixed | this commit |
 | #29 | 2 | One visual system across every screen | done | this commit |
+| #30 | 2 | Every status message is clear, queued and announced | done | this commit |
 
 ## Phase 1 — Make it run
 
@@ -151,6 +152,31 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - Verified in two isolated `agent-browser` sessions at 1440×900 against the dev server: `body` computes to `Geist, "Geist Fallback"` (was Arial). `.pulse-dot` has 1 running animation, and 0 with reduced motion emulated. The default palette variables are gone. Request → accept → chat both ways → video both ways → end video → end chat all work, and both users are free again afterwards.
   - Before / after: [entry](docs/screenshots/29-before-gate.png) → [after](docs/screenshots/29-after-gate.png) · [prompt](docs/screenshots/29-before-prompt.png) → [after](docs/screenshots/29-after-prompt.png) · [chat](docs/screenshots/29-before-chat.png) → [after](docs/screenshots/29-after-chat.png)
 
+- **A second notice replaced the first at once, and the first one's timer then removed it early; nothing was announced to screen readers** (#30). Broken: `showNotice` in `app/page.tsx` set one `notice` string and started a 3.5 s `setTimeout` it never stored or cleared. Notice B, raised 1 s after A, replaced A immediately, and A's timer then removed B after 2.5 s. The notices, the request pill and the video-wait pill were plain `div`s with no live region, and the notice and the request pill sat at the same spot. Found: by reading `showNotice`, then a fake-timer test against a copy of today's logic (`expected 'B' to be 'A'`). Fixed:
+  - **A notice queue** (`lib/notice-queue.ts`) that owns one timer: FIFO, each notice shown for its full 5 s, a notice identical to the last one dropped, at most 3 waiting (the oldest goes first), and the timer cleared on unmount. The page only calls `showNotice(text, type)`. When notices fire is unchanged.
+  - **One component for every status message** (`app/components/StatusLayer.tsx`): a stack at the top centre inside one `role="status"` / `aria-live="polite"` region, mounted even when empty so the first notice is announced. Each notice has a type (info, success, warning) with its own inline-SVG icon and a spoken label ("Warning: …"). The new `--color-warning` token (amber) is 11.6:1 on `canvas`.
+  - **The pending request is a card** ("Waiting for them to accept", a seconds countdown and a progress bar from the same `startedAt` and `REQUEST_TIMEOUT_MS` as the timeout timer, and Cancel). The ticking seconds are `aria-hidden`, so the polite region doesn't read every tick. The video-wait pill moved from the bottom into the same stack.
+  - **Motion:** a toast slides down 0.5 rem as it enters (200 ms) and leaves by unmounting, with no exit motion. With reduced motion it has no animation at all (`.status-toast { animation: none }`, like `.pulse-dot`).
+  - **One voice:** plain words, "they" for the stranger, what happened and, where it helps, what to do next:
+
+    | Path | Before | After | Type |
+    |:--|:--|:--|:--|
+    | network drop (ICE failed, channel lost) | Connection failed (network). | Connection lost. Check your network and try again. | warning |
+    | partner hung up (channel close, server `end`) | Stranger disconnected. | They left the chat. | info |
+    | camera error (both paths) | Camera unavailable. | Couldn't start your camera. Check its permission. | warning |
+    | video declined | Video declined. | They declined video. You can keep chatting. | info |
+    | request not sent | Couldn't send the request. Try again in a moment. | (same) | warning |
+    | request timed out | No answer. | No answer after 30 seconds. Try someone else. | info |
+    | accept refused | They stopped waiting. | They're no longer waiting. | info |
+    | request declined | Request declined. | They declined. Try someone else. | info |
+    | they left during a request (3 paths) | They went offline. | (same) | info |
+    | re-join after a reap | You were offline for a moment and are back on the map. | You're back on the map after a brief disconnect. | success |
+    | request pending | Requesting connection… + Cancel | Waiting for them to accept · 30 s countdown · Cancel | card |
+    | video request pending | Waiting for stranger to accept video… | Waiting for them to accept video… | card |
+
+  - Tests: `lib/notice-queue.test.ts` (6: two notices 1 s apart each get their full time, type kept, duplicates dropped, the cap, dispose, the countdown) and `app/components/StatusLayer.test.tsx` (8: live region always mounted, each type with its own icon shape and spoken label, the request card's countdown and Cancel wiring, the video wait, and source checks that the page renders no status markup of its own, sends every notice through the queue and uses none of the old wording), plus a reduced-motion check in `app/design-system.test.ts`. All ran red first, the queue test against a copy of today's logic and the component tests against a copy of today's markup. Six mutations were each caught, among them a shared icon shape, an unwired Cancel, a bypassed queue and the old wording put back. The countdown's tick runs in an effect, which a server render doesn't start, so it is checked only in the browser run.
+  - Verified in two isolated `agent-browser` sessions against the dev server. The request card counts 30 → 20 s over 10 s, and "No answer after 30 seconds" appears when it reaches 0. Cancel removes the card, sends `end` and closes the target's prompt. Decline, video decline and hang-up each show an info toast for about 5 s. A forced reap and re-join shows the success toast (green check). A failed camera shows the warning toast (amber triangle). The toast has 1 animation, and 0 with reduced motion emulated. The card fits on one line at 1264 px and at 360 px.
+
 ## Phase 3 — Make it secure
 
 | Rank | Issue | Severity | Status |
@@ -228,6 +254,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 
 - **A request lapses on the server, but only for what it grants** (#26). Expiring the whole request would also refuse a late cancel or decline, which can't harm anyone and is what clears the row. The TTL is derived from the client's timeout, not set on its own, so the two can't drift apart.
 - **Remove Tailwind's default palette instead of only adding tokens** (#29). With the palette still there, a `zinc-500` typed in a hurry would still compile and the system would drift again. With it gone, a raw colour renders unstyled, which screenshots and `app/design-system.test.ts` catch. Pulse is dark-only, so the tokens are named by role and have no light variants (a light theme is out of scope for Phase 2).
+- **Queue status notices; don't stack them** (#30). Showing several toasts at once would also fix the cut-off, but on a phone the stack would cover the map and the chat. One at a time, each for its full time, with duplicates dropped and at most 3 waiting, keeps every message readable without leaving stale news on screen. The pending-request and video-wait cards aren't queued: they last as long as their state, so queuing them would block notices for up to 30 s.
 
 ## Assumptions
 

@@ -42,6 +42,7 @@
   --color-danger-hover: oklch(50.5% 0.213 27.518);
   --color-danger-fg: oklch(70.4% 0.191 22.216);
   --color-on-danger: oklch(100% 0 0);
+  --color-warning: oklch(82.8% 0.189 84.429);
 
   /* The frosted surface shared by everything that floats over the map */
   --color-float: oklch(14.1% 0.005 285.823 / 0.85);
@@ -62,6 +63,7 @@
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --duration-fast: 100ms;
   --animate-pulse-ring: pulse-ring 2s ease-out infinite;
+  --animate-toast-in: toast-in 200ms var(--ease-standard);
 }
 
 /* One frosted look for notices, pills, prompts, the chat panel and the online count. It sets no
@@ -144,6 +146,18 @@ body {
   }
 }
 
+/* A status toast slides down into the stack. It leaves by unmounting, so it has no exit motion. */
+.status-toast {
+  animation: var(--animate-toast-in);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.5rem);
+  }
+}
+
 /* Reduced motion: stop the endless dot pulse outright, and make every other animation and
    transition finish at once (state still changes; it just doesn't move). */
 @media (prefers-reduced-motion: reduce) {
@@ -157,6 +171,10 @@ body {
   }
 
   .pulse-dot {
+    animation: none;
+  }
+
+  .status-toast {
     animation: none;
   }
 }
