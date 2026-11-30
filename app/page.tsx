@@ -512,6 +512,7 @@ export default function Home() {
 
       {inChat && (
         <ChatPanel
+          peerId={conn.peerId}
           messages={messages}
           connected={conn.kind === "connected"}
           videoBusy={video !== "none"}

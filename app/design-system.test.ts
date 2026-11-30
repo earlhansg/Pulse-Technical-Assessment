@@ -172,6 +172,7 @@ describe("shared floating surface", () => {
     );
     const chat = renderToStaticMarkup(
       createElement(ChatPanel, {
+        peerId: "p",
         messages: [],
         connected: true,
         videoBusy: false,
