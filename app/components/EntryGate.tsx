@@ -1,63 +1,177 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import {
+  GEO_OPTIONS,
+  LOCATION_ERRORS,
+  locationErrorKind,
+  type GateStatus,
+  type LocationErrorKind,
+} from "./entry-gate";
 
 export default function EntryGate({
   onReady,
 }: {
   onReady: (lat: number, lng: number) => void;
 }) {
-  const [status, setStatus] = useState<"idle" | "locating" | "error">("idle");
-  const [error, setError] = useState<string>("");
+  const [status, setStatus] = useState<GateStatus>("idle");
+  const [error, setError] = useState<LocationErrorKind | null>(null);
+  // A ref, not only state: two clicks in the same frame both still read status "idle", and a
+  // second getCurrentPosition would race the first.
+  const busyRef = useRef(false);
+
+  function fail(kind: LocationErrorKind) {
+    busyRef.current = false;
+    setError(kind);
+    setStatus("error");
+  }
 
   function enter() {
+    if (busyRef.current) return;
     if (!("geolocation" in navigator)) {
-      setStatus("error");
-      setError("Your browser doesn't support location access.");
+      fail("unsupported");
       return;
     }
+    busyRef.current = true;
+    setError(null);
     setStatus("locating");
     navigator.geolocation.getCurrentPosition(
       (pos) => onReady(pos.coords.latitude, pos.coords.longitude),
-      (err) => {
-        setStatus("error");
-        setError(
-          err.code === err.PERMISSION_DENIED
-            ? "Location permission is required to place you on the map."
-            : "Couldn't get your location. Please try again.",
-        );
-      },
-      // High accuracy + maximumAge:0 forces a fresh fix (Wi-Fi/GPS scan)
-      // instead of reusing the browser's cached IP-based location.
-      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 0 },
+      (err) => fail(locationErrorKind(err.code)),
+      GEO_OPTIONS,
     );
   }
 
+  return <EntryGateView status={status} error={error} onEnter={enter} />;
+}
+
+const TRUST_POINTS = [
+  { icon: "anon", text: "Anonymous. No sign-up, no name, nothing stored." },
+  { icon: "pin", text: "Your dot sits 1–3 km from where you really are." },
+  { icon: "p2p", text: "Chat and video go peer-to-peer, never through our server." },
+] as const;
+
+// Where the backdrop's dots sit (percent of the screen) and how they stagger. Fixed, so the
+// server and client render the same markup.
+const BACKDROP_DOTS = [
+  { top: 18, left: 14, delay: 0 },
+  { top: 30, left: 78, delay: 1.2 },
+  { top: 64, left: 22, delay: 2.1 },
+  { top: 74, left: 70, delay: 0.6 },
+  { top: 12, left: 52, delay: 3 },
+  { top: 8, left: 92, delay: 1.8 },
+  { top: 86, left: 40, delay: 2.6 },
+  { top: 94, left: 8, delay: 3.4 },
+] as const;
+
+// Props-only, so each state renders and is tested without a browser.
+export function EntryGateView({
+  status,
+  error,
+  onEnter,
+}: {
+  status: GateStatus;
+  error: LocationErrorKind | null;
+  onEnter: () => void;
+}) {
+  const locating = status === "locating";
+  const message = status === "error" && error ? LOCATION_ERRORS[error] : null;
+  // Nothing in the page can fix a browser without geolocation, so it gets no retry.
+  const canRetry = error !== "unsupported";
+
   return (
-    <div className="flex min-h-full flex-1 flex-col items-center justify-center gap-8 bg-canvas p-6 text-fg">
-      <div className="text-center">
-        <h1 className="text-4xl font-bold tracking-tight">Pulse</h1>
-        <p className="mt-2 max-w-sm text-fg-muted">
-          A living globe of anonymous strangers. Drop onto the map and connect.
-        </p>
+    <div className="relative flex min-h-full flex-1 flex-col items-center justify-center overflow-hidden bg-canvas p-6 text-fg">
+      <div className="entry-backdrop" aria-hidden="true">
+        {BACKDROP_DOTS.map((d, i) => (
+          <span
+            key={i}
+            className="entry-backdrop-dot"
+            style={{ top: `${d.top}%`, left: `${d.left}%`, animationDelay: `${d.delay}s` }}
+          />
+        ))}
       </div>
 
-      <button
-        onClick={enter}
-        disabled={status === "locating"}
-        className="rounded-pill bg-accent px-8 py-3 font-semibold text-on-accent transition ease-standard hover:bg-accent-hover disabled:opacity-60"
-      >
-        {status === "locating" ? "Locating…" : "Enter Pulse"}
-      </button>
+      <div className="relative flex w-full max-w-md flex-col items-center gap-8">
+        <div className="text-center">
+          <h1 className="text-4xl font-bold tracking-tight">Pulse</h1>
+          <p className="mt-2 text-balance text-fg-secondary">
+            See who else is online right now, as dots on a globe, and tap one to talk.
+          </p>
+        </div>
 
-      {status === "error" && (
-        <p className="max-w-sm text-center text-sm text-danger-fg">{error}</p>
-      )}
+        <ul className="flex w-full flex-col gap-3 text-sm text-fg-secondary">
+          {TRUST_POINTS.map((p) => (
+            <li key={p.icon} className="flex items-start gap-3">
+              <TrustIcon kind={p.icon} />
+              <span>{p.text}</span>
+            </li>
+          ))}
+        </ul>
 
-      <p className="max-w-sm text-center text-xs text-fg-muted">
-        No sign-up. Your dot is placed 1–3&nbsp;km from your real location.
-        Nothing is stored — closing the tab ends everything.
-      </p>
+        <div className="flex w-full flex-col items-center gap-4">
+        {(status !== "error" || canRetry) && (
+          <button
+            type="button"
+            onClick={onEnter}
+            aria-disabled={locating || undefined}
+            aria-busy={locating || undefined}
+            className="inline-flex items-center gap-2 rounded-pill bg-accent px-8 py-3 font-semibold text-on-accent transition ease-standard hover:bg-accent-hover aria-disabled:cursor-progress aria-disabled:opacity-70 aria-disabled:hover:bg-accent"
+          >
+            {locating && <span className="entry-spinner" aria-hidden="true" />}
+            {locating ? "Finding your location…" : status === "error" ? "Try again" : "Enter Pulse"}
+          </button>
+        )}
+
+        {/* Always mounted and empty at first, so a screen reader announces the message when it
+            appears. The button stays outside it: a live region shouldn't hold a control. */}
+        <div role="status" className="w-full">
+          {message && (
+            <div className="rounded-card border border-line-strong bg-surface p-4 text-sm">
+              <p className="font-semibold text-danger-fg">{message.title}</p>
+              <p className="mt-1 text-fg-secondary">{message.body}</p>
+            </div>
+          )}
+        </div>
+        </div>
+      </div>
     </div>
+  );
+}
+
+function TrustIcon({ kind }: { kind: (typeof TRUST_POINTS)[number]["icon"] }) {
+  const common = {
+    "aria-hidden": true,
+    width: 20,
+    height: 20,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    className: "mt-px shrink-0 text-accent",
+  };
+  if (kind === "anon") {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 21a8 8 0 0 1 16 0" />
+      </svg>
+    );
+  }
+  if (kind === "pin") {
+    return (
+      <svg {...common}>
+        <path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z" />
+        <circle cx="12" cy="10" r="2.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <circle cx="5" cy="12" r="2.5" />
+      <circle cx="19" cy="12" r="2.5" />
+      <path d="M7.5 12h9" />
+    </svg>
   );
 }

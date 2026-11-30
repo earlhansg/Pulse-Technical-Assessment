@@ -133,6 +133,27 @@ describe("design tokens", () => {
     // The toast leaves by unmounting, so there is no exit animation to stop.
     expect(read("app/components/StatusLayer.tsx")).toContain('"status-toast');
   });
+
+  it("the entry backdrop moves, and stands still with reduced motion (#33)", () => {
+    const css = read("app/globals.css");
+    const at = css.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(css).toMatch(/\.entry-backdrop-dot\s*\{[^}]*animation:/);
+    // Only the reduce block itself, found by matching its braces, not the rest of the file.
+    let depth = 0;
+    let end = css.indexOf("{", at);
+    for (; end < css.length; end++) {
+      if (css[end] === "{") depth++;
+      if (css[end] === "}" && --depth === 0) break;
+    }
+    const reduce = css.slice(at, end + 1);
+    // The dots stand still, and so does the progress ring on the button while locating.
+    const off = reduce.match(/([^{}]*)\{[^}]*animation:\s*none[^}]*\}/g) ?? [];
+    expect(off.some((r) => /\.entry-backdrop-dot\b/.test(r))).toBe(true);
+    expect(off.some((r) => /\.entry-spinner\b/.test(r))).toBe(true);
+    expect(at).toBeGreaterThan(css.indexOf(".entry-backdrop-dot {"));
+    expect(at).toBeGreaterThan(css.indexOf(".entry-spinner {"));
+    expect(read("app/components/EntryGate.tsx")).toContain("entry-backdrop-dot");
+  });
 });
 
 describe("shared floating surface", () => {
