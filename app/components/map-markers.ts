@@ -19,6 +19,15 @@ export const GLOBE_FOG = {
   "star-intensity": 0.25,
 } satisfies FogSpecification;
 
+// One stable hue per peer id. The map legend (MapChrome) uses it too, so its swatches are real dots.
+export function dotColor(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  }
+  return `hsl(${Math.abs(hash) % 360}, 70%, 60%)`;
+}
+
 export type PeerMarkerState = { label: string; disabled: boolean; busy: boolean };
 
 export function peerMarkerState(busy: boolean): PeerMarkerState {

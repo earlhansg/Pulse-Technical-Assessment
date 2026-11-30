@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import ChatPanel from "@/app/components/ChatPanel";
 import ConnectionPrompt from "@/app/components/ConnectionPrompt";
 import StatusLayer from "@/app/components/StatusLayer";
+import MapChrome from "@/app/components/MapChrome";
 
 // Styling has no runtime surface in node, so these tests read the sources. They guard the
 // visual system (#29): every colour comes from a token in app/globals.css, and everything
@@ -194,9 +195,15 @@ describe("shared floating surface", () => {
       }),
     );
     expect(status.match(/surface-float/g)?.length ?? 0).toBe(3);
-    // Anchored to the count's own element: the setup hint above it also uses the surface.
-    expect(read("app/components/WorldMap.tsx")).toMatch(
-      /className="[^"]*\bsurface-float\b[^"]*">\s*\{peers\.length\} online/,
+  });
+
+  it("the map chrome (top bar with the online count, hint, legend) uses surface-float (#35)", () => {
+    const chrome = renderToStaticMarkup(
+      createElement(MapChrome, { others: 1, idle: true, tapped: false }),
     );
+    // Anchored to each element: the bar holding the count, the hint and the legend.
+    expect(chrome).toMatch(/<header[^>]*\bsurface-float\b[^>]*>.*2 online/);
+    expect(chrome).toMatch(/<p[^>]*\bsurface-float\b[^>]*>Tap a dot to say hi/);
+    expect(chrome).toMatch(/<ul[^>]*aria-label="Map legend"[^>]*\bsurface-float\b/);
   });
 });

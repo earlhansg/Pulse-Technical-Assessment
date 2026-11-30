@@ -7,6 +7,7 @@ import ConnectionPrompt from "./components/ConnectionPrompt";
 import ChatPanel, { type ChatMessage } from "./components/ChatPanel";
 import VideoPanel from "./components/VideoPanel";
 import StatusLayer from "./components/StatusLayer";
+import MapChrome from "./components/MapChrome";
 import { join, leave, poll, sendSignal } from "@/lib/api";
 import { PeerSession, type DescType, type PeerControl } from "@/lib/webrtc";
 import { REQUEST_TIMEOUT_MS, nextPollDelay, shouldRejoin } from "@/lib/presence";
@@ -46,6 +47,9 @@ export default function Home() {
   // read at send time and replaced by a re-join without a re-render.
   const tokenRef = useRef<string | null>(null);
   const [peers, setPeers] = useState<PeerDot[]>([]);
+  // The first request this session dismisses the map's "Tap a dot" hint (#35). State only, so a
+  // reload shows it again and nothing is stored.
+  const [tapped, setTapped] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -480,9 +484,14 @@ export default function Home() {
       <WorldMap
         peers={peers}
         me={myLocation}
-        onPeerClick={requestConnection}
+        onPeerClick={(id) => {
+          setTapped(true);
+          requestConnection(id);
+        }}
         canConnect={conn.kind === "idle"}
       />
+
+      <MapChrome others={peers.length} idle={conn.kind === "idle"} tapped={tapped} />
 
       <StatusLayer
         notice={notice}

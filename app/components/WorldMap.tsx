@@ -4,19 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import "mapbox-gl/dist/mapbox-gl.css";
 import type { Map as MapboxMap, Marker } from "mapbox-gl";
 import type { PeerDot } from "@/lib/types";
-import { GLOBE_FOG, WORLD_VIEW, applyPeerState, introCamera } from "./map-markers";
+import { GLOBE_FOG, WORLD_VIEW, applyPeerState, dotColor, introCamera } from "./map-markers";
 
 // Inlined at build time. No fallback: without a real token the map can't load, so a missing or
 // blank one must reach the setup hint below and skip the Mapbox init entirely.
 const TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN?.trim() || undefined;
-
-function dotColor(id: string): string {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash * 31 + id.charCodeAt(i)) | 0;
-  }
-  return `hsl(${Math.abs(hash) % 360}, 70%, 60%)`;
-}
 
 export default function WorldMap({
   peers,
@@ -197,11 +189,6 @@ export default function WorldMap({
           </p>
         </div>
       )}
-
-      {/* Online count */}
-      <div className="absolute bottom-4 left-4 rounded-pill border surface-float px-3 py-1.5 text-xs text-fg-secondary">
-        {peers.length} online
-      </div>
     </div>
   );
 }
