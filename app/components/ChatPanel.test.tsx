@@ -3,7 +3,16 @@ import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import ChatPanel, { groupStarts, shouldConfirmEnd, type ChatMessage } from "./ChatPanel";
+import ChatPanel, {
+  CHAT_BODY,
+  SHEET,
+  SheetHandle,
+  groupStarts,
+  handleLabel,
+  shouldConfirmEnd,
+  unreadSince,
+  type ChatMessage,
+} from "./ChatPanel";
 import ConnectionPrompt from "./ConnectionPrompt";
 import { dotColor } from "./map-markers";
 
@@ -144,5 +153,115 @@ describe("ChatPanel actions", () => {
 
   it("does not open the confirm on first render", () => {
     expect(render({ messages: [msg(1, true)] })).not.toContain("<dialog");
+  });
+});
+
+
+describe("ChatPanel on a phone (#37)", () => {
+  const rootClass = (html: string) => (html.match(/^<div class="([^"]*)"/)?.[1] ?? "").split(/\s+/);
+
+  it("is a bottom sheet under 640 px and the side panel from 640 px", () => {
+    const cls = rootClass(render());
+    // Phone: full width along the bottom, the map visible above its 60dvh.
+    for (const c of ["absolute", "inset-x-0", "bottom-0", "h-[60dvh]", "rounded-t-card", "border-t"]) {
+      expect(cls).toContain(c);
+    }
+    // 640 px and up: back to #36's full-height panel on the right.
+    for (const c of [
+      "sm:left-auto",
+      "sm:top-0",
+      "sm:right-0",
+      "sm:h-auto",
+      "sm:w-full",
+      "sm:max-w-md",
+      "sm:rounded-none",
+      "sm:border-t-0",
+      "sm:border-l",
+    ]) {
+      expect(cls).toContain(c);
+    }
+    // Clear of the home indicator, a landscape notch, and (as a side panel) the status bar.
+    for (const c of [
+      "pb-[env(safe-area-inset-bottom)]",
+      "pr-[env(safe-area-inset-right)]",
+      "max-sm:pl-[env(safe-area-inset-left)]",
+      "sm:pt-[env(safe-area-inset-top)]",
+    ]) {
+      expect(cls).toContain(c);
+    }
+  });
+
+  it("collapses to the handle and header, and only below 640 px", () => {
+    const open = CHAT_BODY.open.split(" ");
+    const collapsed = CHAT_BODY.collapsed.split(" ");
+    expect(open).not.toContain("hidden");
+    expect(open).not.toContain("max-sm:hidden");
+    // max-sm: so a sheet collapsed on a phone still shows everything once the window is wide.
+    expect(collapsed).toContain("max-sm:hidden");
+    expect(collapsed).not.toContain("hidden");
+    expect(SHEET.open.split(" ")).toContain("h-[60dvh]");
+    expect(SHEET.collapsed.split(" ")).not.toContain("h-[60dvh]");
+    expect(flat).toContain('className={`${SHEET[collapsed ? "collapsed" : "open"]} ');
+    expect(flat).toContain('<div id={bodyId} className={CHAT_BODY[collapsed ? "collapsed" : "open"]}>');
+  });
+
+  it("puts the message log and the input inside the part that collapses", () => {
+    const html = render();
+    const id = html.match(/<div id="([^"]+)" class="[^"]*"/)?.[1] ?? "";
+    expect(id).not.toBe("");
+    const body = html.slice(html.indexOf(`<div id="${id}"`));
+    expect(body).toContain("Say hello.");
+    expect(body).toMatch(/<input[^>]*aria-label="Message"/);
+    // The header (Video, End) stays outside, so a collapsed sheet can still end the chat.
+    expect(body).not.toContain("<span>End</span>");
+  });
+
+  it("has a handle button, shown only on a phone, that controls the collapsing part", () => {
+    const html = render();
+    const handle = html.match(/<button type="button" aria-expanded="[^"]*"[^>]*>/)?.[0] ?? "";
+    expect(handle).toContain('aria-expanded="true"');
+    expect(handle).toContain('aria-label="Hide messages"');
+    const controls = handle.match(/aria-controls="([^"]+)"/)?.[1];
+    expect(html).toContain(`<div id="${controls}"`);
+    const cls = handle.match(/class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+    expect(cls).toContain("sm:hidden");
+    expect(cls).toContain("min-h-11");
+    expect(flat).toContain(
+      "<SheetHandle collapsed={collapsed} unread={unread} controls={bodyId} onToggle={toggleSheet} />",
+    );
+    expect(flat).toContain(
+      "function toggleSheet() { setCollapsedAt(collapsed ? null : messages.length); }",
+    );
+    expect(flat).toContain("const unread = unreadSince(messages, collapsedAt);");
+    // Reopening scrolls to the newest message: a display:none log lost its scroll position.
+    expect(flat).toContain(
+      'useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, collapsed]);',
+    );
+  });
+
+  it("shows how many messages arrived while collapsed", () => {
+    const html = renderToStaticMarkup(
+      createElement(SheetHandle, { collapsed: true, unread: 2, controls: "b", onToggle: noop }),
+    );
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('aria-label="Show messages, 2 new"');
+    expect(html).toMatch(/aria-hidden="true"[^>]*>2 new</);
+    const none = renderToStaticMarkup(
+      createElement(SheetHandle, { collapsed: true, unread: 0, controls: "b", onToggle: noop }),
+    );
+    expect(none).not.toContain(" new<");
+    expect(flat).toMatch(/<button type="button" aria-expanded=\{!collapsed\} aria-controls=\{controls\} aria-label=\{handleLabel\(collapsed, unread\)\} onClick=\{onToggle\}/);
+  });
+
+  it("counts only the stranger's messages since the sheet was collapsed", () => {
+    const msgs = [msg(1, false), msg(2, true), msg(3, false), msg(4, true), msg(5, false)];
+    expect(unreadSince(msgs, null)).toBe(0);
+    expect(unreadSince(msgs, 5)).toBe(0);
+    expect(unreadSince(msgs, 2)).toBe(2);
+    expect(unreadSince(msgs, 0)).toBe(3);
+    expect(handleLabel(false, 0)).toBe("Hide messages");
+    expect(handleLabel(true, 0)).toBe("Show messages");
+    expect(handleLabel(true, 2)).toBe("Show messages, 2 new");
+    expect(handleLabel(true, 1)).toBe("Show messages, 1 new");
   });
 });
