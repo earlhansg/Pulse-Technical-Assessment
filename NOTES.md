@@ -3,7 +3,7 @@
 | | |
 |:--|:--|
 | Repository | https://github.com/earlhansg/Pulse-Technical-Assessment |
-| Live deployment | _TBD — Vercel URL_ |
+| Live deployment | https://pulse-henna-three.vercel.app (production, deployed from `8fec027`) |
 | Base commit | `d098fe4` (provided starter) |
 
 Kept up to date as each ticket is closed. Bullets are short on purpose.
@@ -36,6 +36,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #35 | 2 | The map explains itself to a first-time visitor | done | this commit |
 | #36 | 2 | The chat panel shows who you're talking to and how the call is going | done | this commit |
 | #37 | 2 | Chat and controls fit a phone screen | done in code; 360×740 browser pass and two-browser regression not run yet | 3 commits: safe areas · tap targets · this commit |
+| #49 | 2 | Video call controls are off-screen on a desktop window | fixed | this commit |
 
 ## Phase 1 — Make it run
 
@@ -247,6 +248,10 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - **Bottom sheet:** under 640 px the chat is a sheet along the bottom, `60dvh` tall, with rounded top corners, so the top 40 % of the map stays visible. From 640 px the `sm:` classes put #36's side panel back. A full-width 44 px handle above the header (`SheetHandle`, phone only) has `aria-expanded`, `aria-controls` on the part that collapses and a name that says what it does. Collapsing hides the messages and the input but keeps the header, so End and Video still work. While collapsed, the handle counts what the stranger sent ("Show messages, 2 new", with a visible "2 new" badge). Expanding clears it and scrolls to the newest message, because a log hidden with `display:none` loses its scroll position. The scroll effect has no collapsed guard, so a sheet collapsed on a phone keeps following new messages if the window then grows past 640 px (review LOW). The hiding is `max-sm:hidden` only, so a sheet collapsed on a phone still shows everything once the window is wider.
   - Tests: `app/layout.test.ts` (2: viewport keys, `min-h-dvh`). `app/design-system.test.ts` (13: the exact inset class on each of 7 edge layers, the Mapbox control margins, no `100vh`/`h-screen`, `min-h-11` on all 7 small controls, 48 px video and entry buttons, the 44 px dot with a 14 px core and the inward focus ring). `ChatPanel.test.tsx` (6: sheet and side-panel classes, the collapse lookups and their wiring, the log and input inside the collapsing part and the header outside, the handle's ARIA, size and wiring, the unread badge, `unreadSince`/`handleLabel`, the scroll-on-expand effect). `MapChrome.test.tsx` now pins the new corner classes instead of `top-3`/`left-3`. Each guarded line was mutated and the tests went red. The one survivor, `{unread} new` vs a template string, renders the same markup.
   - **Not verified in a browser yet.** The 360×740 pass (`scrollWidth <= innerWidth` and ≥ 44×44 on entry, map, prompt, chat, video), the 1440×900 side-panel check, the two-browser regression and the phone screenshot were skipped for time. The harness is ready to run (`agent-browser` sessions with a fake camera, 360×740 then 1440×900). Lint, `tsc` and `npm test` (291) pass.
+- **In a video call on a desktop window, the call controls and your own preview were off-screen** (#49). Broken: the video area in `VideoPanel.tsx` is a `flex-1` item in a column flexbox with no `min-h-0`. A flex item can't shrink below its content by default, and the content is the remote video at full width in 4:3. Once that was taller than the window (any window wider than about 4:3, so most laptops and desktops), it pushed the Mute, Camera off and End video bar out of the panel, and `main` (`overflow-hidden`) clipped it. The preview was off-screen too, so Chrome paused it. In the starter since `d098fe4`; #34 added the buttons to the same bar. Found: by the two-browser e2e run against the production deployment. At 1264×625 the video area measured 948 px tall and the preview's top sat at 773 px. Fixed: `min-h-0` on the video area, so it takes only the height left above the controls bar and the video crops (`object-cover`) instead of growing.
+  - Tests: `app/components/VideoPanel.test.tsx` (1: the panel is a `flex flex-col` and its video area has `flex-1` and `min-h-0`). It failed before the fix and passes after it. No layout engine runs under vitest, so the browser check below is the proof that it fits.
+  - Verified in two isolated `agent-browser` sessions (London, Paris) against the dev server, in a video call with Chrome's fake camera. At 1264×625, 1920×1080 and 360×740, on both sides, all three call buttons and the preview were fully inside the viewport, the preview was playing and there was no horizontal scroll. The video area measured 545, 1000 and 600 px. End video then returned both sides to the chat.
+  - After: [video](docs/screenshots/49-after-video.png) (before, on the deployment: [video](docs/screenshots/49-before-video.png))
 
 ## Phase 3 — Make it secure
 
@@ -331,6 +336,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - **End asks first only when there's something to lose** (#36, the ticket's default). The other choice was ending at once with a 5 s undo, but an undo can't bring back a peer-to-peer chat: the stranger has already been told and the data channel is closed. A confirm on every End would add a step to the common "wrong person, next" case, where the chat is still empty. The confirm reuses the #32 dialog, so it gets the same safe focus, Esc and inert page.
 - **On a phone, a collapsed chat keeps its header and counts what's new** (#37, decided 2026-11-30). A handle-only bar would show more map, but ending the chat or starting video would then need an expand first. Auto-expanding on each new message would undo the user's choice to look at the map, so the handle shows a count instead. Breakpoints are CSS only (`max-sm:`/`sm:`), not a JS media query, so the server render and the first client render agree.
 - **Peer dots get a 44 px tap area on every device** (#37, decided 2026-11-30). Close dots' tap areas overlap more, and the marker added last wins. A `pointer: coarse`-only size would keep desktop at 24 px, but then a fine-pointer check couldn't measure it.
+- **Deployed with the Vercel CLI, sharing one Postgres database with local dev** (decided 2026-11-30). `DATABASE_URL` is stored as a Production secret and `NEXT_PUBLIC_MAPBOX_TOKEN` as config. The token is inlined at build time, so it must be set before a deploy. A separate production database would keep dev testers off the live map, but it needs a `prisma db push` on a new database and adds little for an app that stores nothing lasting. The GitHub repo is not connected to Vercel yet, so a push does not redeploy: run `npx vercel --prod`.
 
 ## Assumptions
 
