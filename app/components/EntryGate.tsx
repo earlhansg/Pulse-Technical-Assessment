@@ -3,24 +3,26 @@
 import { useRef, useState } from "react";
 import {
   GEO_OPTIONS,
-  LOCATION_ERRORS,
+  GATE_ERRORS,
   locationErrorKind,
   type GateStatus,
-  type LocationErrorKind,
+  type GateErrorKind,
 } from "./entry-gate";
 
 export default function EntryGate({
   onReady,
 }: {
-  onReady: (lat: number, lng: number) => void;
+  // Joins Pulse with the fix. It rejects when the join fails on the network (#42); the gate
+  // shows that and offers Try again instead of staying busy forever.
+  onReady: (lat: number, lng: number) => Promise<void>;
 }) {
   const [status, setStatus] = useState<GateStatus>("idle");
-  const [error, setError] = useState<LocationErrorKind | null>(null);
+  const [error, setError] = useState<GateErrorKind | null>(null);
   // A ref, not only state: two clicks in the same frame both still read status "idle", and a
   // second getCurrentPosition would race the first.
   const busyRef = useRef(false);
 
-  function fail(kind: LocationErrorKind) {
+  function fail(kind: GateErrorKind) {
     busyRef.current = false;
     setError(kind);
     setStatus("error");
@@ -36,7 +38,7 @@ export default function EntryGate({
     setError(null);
     setStatus("locating");
     navigator.geolocation.getCurrentPosition(
-      (pos) => onReady(pos.coords.latitude, pos.coords.longitude),
+      (pos) => onReady(pos.coords.latitude, pos.coords.longitude).catch(() => fail("unreachable")),
       (err) => fail(locationErrorKind(err.code)),
       GEO_OPTIONS,
     );
@@ -71,11 +73,11 @@ export function EntryGateView({
   onEnter,
 }: {
   status: GateStatus;
-  error: LocationErrorKind | null;
+  error: GateErrorKind | null;
   onEnter: () => void;
 }) {
   const locating = status === "locating";
-  const message = status === "error" && error ? LOCATION_ERRORS[error] : null;
+  const message = status === "error" && error ? GATE_ERRORS[error] : null;
   // Nothing in the page can fix a browser without geolocation, so it gets no retry.
   const canRetry = error !== "unsupported";
 
