@@ -89,14 +89,14 @@ export default function ConnectionPrompt({
           ref={declineRef}
           type="button"
           onClick={decline}
-          className="flex-1 rounded-pill border border-line-strong px-4 py-2 text-sm font-medium text-fg-secondary hover:border-line-hover"
+          className="min-h-11 flex-1 rounded-pill border border-line-strong px-4 py-2 text-sm font-medium text-fg-secondary hover:border-line-hover"
         >
           {declineLabel}
         </button>
         <button
           type="button"
           onClick={accept}
-          className="flex-1 rounded-pill bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover"
+          className="min-h-11 flex-1 rounded-pill bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-hover"
         >
           {acceptLabel}
         </button>

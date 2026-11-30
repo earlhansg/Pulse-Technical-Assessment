@@ -84,7 +84,7 @@ export default function VideoPanel({
         )}
         {/* Local (picture-in-picture). Mirrored like a mirror; the transform is display only,
             so the stranger still gets the unmirrored camera. */}
-        <div className="absolute bottom-4 right-4 h-40 w-28 overflow-hidden rounded-tile border border-line-strong bg-raised">
+        <div className="absolute bottom-4 right-[max(1rem,env(safe-area-inset-right))] h-40 w-28 overflow-hidden rounded-tile border border-line-strong bg-raised">
           <video
             ref={localRef}
             autoPlay
@@ -99,7 +99,7 @@ export default function VideoPanel({
           )}
         </div>
       </div>
-      <div className="flex flex-wrap justify-center gap-3 bg-canvas p-4">
+      <div className="flex flex-wrap justify-center gap-3 bg-canvas px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <button
           type="button"
           aria-pressed={muted}

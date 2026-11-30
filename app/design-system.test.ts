@@ -7,6 +7,8 @@ import ChatPanel from "@/app/components/ChatPanel";
 import ConnectionPrompt from "@/app/components/ConnectionPrompt";
 import StatusLayer from "@/app/components/StatusLayer";
 import MapChrome from "@/app/components/MapChrome";
+import VideoPanel from "@/app/components/VideoPanel";
+import { EntryGateView } from "@/app/components/EntryGate";
 
 // Styling has no runtime surface in node, so these tests read the sources. They guard the
 // visual system (#29): every colour comes from a token in app/globals.css, and everything
@@ -154,6 +156,148 @@ describe("design tokens", () => {
     expect(at).toBeGreaterThan(css.indexOf(".entry-backdrop-dot {"));
     expect(at).toBeGreaterThan(css.indexOf(".entry-spinner {"));
     expect(read("app/components/EntryGate.tsx")).toContain("entry-backdrop-dot");
+  });
+});
+
+describe("safe areas on a phone with a notch (#37)", () => {
+  const noop = () => {};
+  const chrome = renderToStaticMarkup(
+    createElement(MapChrome, { others: 2, idle: true, tapped: false }),
+  );
+  const status = renderToStaticMarkup(
+    createElement(StatusLayer, { notice: null, request: null, videoWaiting: false, onCancel: noop }),
+  );
+  const video = renderToStaticMarkup(
+    createElement(VideoPanel, { localStream: null, remoteStream: null, onEnd: noop }),
+  );
+  const gate = renderToStaticMarkup(
+    createElement(EntryGateView, { status: "idle", error: null, onEnter: noop }),
+  );
+  const classOf = (html: string, re: RegExp) => html.match(re)?.[1] ?? "";
+
+  // Each layer anchored to a screen edge keeps its old offset as a minimum and moves further in
+  // by the system inset on that edge. Exact classes, so a dropped inset or offset turns red.
+  const LAYERS: [string, string, string[]][] = [
+    ["top bar", classOf(chrome, /<header[^>]*class="([^"]*)"/), [
+      "top-[max(0.75rem,env(safe-area-inset-top))]",
+      "left-[max(0.75rem,env(safe-area-inset-left))]",
+    ]],
+    ["map hint", classOf(chrome, /<p class="([^"]*)">Tap a dot/), [
+      "bottom-[calc(6rem+env(safe-area-inset-bottom))]",
+    ]],
+    ["legend", classOf(chrome, /<ul aria-label="Map legend" class="([^"]*)"/), [
+      "bottom-[calc(2.25rem+env(safe-area-inset-bottom))]",
+      "left-[max(0.75rem,env(safe-area-inset-left))]",
+    ]],
+    ["status stack", classOf(status, /<div role="status" aria-live="polite" class="([^"]*)"/), [
+      "top-[calc(5rem+env(safe-area-inset-top))]",
+    ]],
+    ["video preview", classOf(video, /<div class="([^"]*\bh-40 w-28\b[^"]*)"/), [
+      "right-[max(1rem,env(safe-area-inset-right))]",
+    ]],
+    ["video controls", classOf(video, /<div class="([^"]*)"><button/), [
+      "pb-[max(1rem,env(safe-area-inset-bottom))]",
+    ]],
+    ["entry screen", classOf(gate, /^<div class="([^"]*)"/), [
+      "min-h-dvh",
+      "pt-[max(1.5rem,env(safe-area-inset-top))]",
+      "pb-[max(1.5rem,env(safe-area-inset-bottom))]",
+    ]],
+  ];
+
+  it.each(LAYERS)("the %s moves in by the inset on its edge", (_name, cls, expected) => {
+    expect(cls).not.toBe("");
+    const tokens = cls.split(/\s+/);
+    for (const t of expected) expect(tokens).toContain(t);
+  });
+
+  it("the Mapbox logo and attribution clear the home indicator and the side insets", () => {
+    const css = read("app/globals.css");
+    const rule = (sel: string) =>
+      css.match(new RegExp(`${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+    const left = rule(".mapboxgl-ctrl-bottom-left");
+    const right = rule(".mapboxgl-ctrl-bottom-right");
+    expect(left).toMatch(/margin-bottom:\s*env\(safe-area-inset-bottom\)/);
+    expect(left).toMatch(/margin-left:\s*env\(safe-area-inset-left\)/);
+    expect(right).toMatch(/margin-bottom:\s*env\(safe-area-inset-bottom\)/);
+    expect(right).toMatch(/margin-right:\s*env\(safe-area-inset-right\)/);
+  });
+
+  it("no full-height layout uses 100vh or h-screen", () => {
+    const sources = COMPONENTS.map((f) => [f, read(f)]).concat([["app/page.tsx", pageRender()]]);
+    const hits = sources
+      .filter(([, src]) => /\b(?:h-screen|min-h-screen|100vh)\b/.test(src))
+      .map(([f]) => f);
+    expect(hits).toEqual([]);
+  });
+});
+
+describe("tap targets on a phone (#37)", () => {
+  const noop = () => {};
+  const controls = (html: string) => html.match(/<(?:button|input)\b[^>]*>/g) ?? [];
+  const classes = (tag: string) => (tag.match(/class="([^"]*)"/)?.[1] ?? "").split(/\s+/);
+
+  it("every chat, status and prompt control is at least 44 px tall", () => {
+    const chat = renderToStaticMarkup(
+      createElement(ChatPanel, {
+        peerId: "p",
+        messages: [{ id: 1, mine: false, text: "hi" }],
+        connected: true,
+        videoBusy: false,
+        onSend: noop,
+        onStartVideo: noop,
+        onEnd: noop,
+      }),
+    );
+    const status = renderToStaticMarkup(
+      createElement(StatusLayer, {
+        notice: null,
+        request: { startedAt: 0 },
+        videoWaiting: false,
+        onCancel: noop,
+      }),
+    );
+    const prompt = renderToStaticMarkup(
+      createElement(ConnectionPrompt, {
+        title: "t",
+        acceptLabel: "Accept",
+        declineLabel: "Decline",
+        onAccept: noop,
+        onDecline: noop,
+      }),
+    );
+    const tags = [...controls(chat), ...controls(status), ...controls(prompt)];
+    // Video, End, the message input and Send; Cancel; Decline and Accept.
+    expect(tags.length).toBeGreaterThanOrEqual(7);
+    const small = tags.filter((t) => !classes(t).includes("min-h-11"));
+    expect(small).toEqual([]);
+  });
+
+  it("the video and entry buttons stay at 48 px (py-3 at the base text size)", () => {
+    const video = renderToStaticMarkup(
+      createElement(VideoPanel, { localStream: null, remoteStream: null, onEnd: noop }),
+    );
+    const gate = renderToStaticMarkup(
+      createElement(EntryGateView, { status: "idle", error: null, onEnter: noop }),
+    );
+    const tags = [...controls(video), ...controls(gate)];
+    expect(tags).toHaveLength(4);
+    for (const t of tags) {
+      expect(classes(t)).toContain("py-3");
+      expect(classes(t).some((c) => /^text-(?:xs|sm)$/.test(c))).toBe(false);
+    }
+  });
+
+  it("a peer dot's hit area is 44 px, though the dot you see stays 14 px", () => {
+    const css = read("app/globals.css");
+    const root = css.match(/\.pulse-dot\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(root).toMatch(/width:\s*44px/);
+    expect(root).toMatch(/height:\s*44px/);
+    const core = css.match(/\.pulse-dot-core\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(core).toMatch(/width:\s*14px/);
+    // The focus ring hugs the visible dot, not the larger invisible hit area.
+    const focus = css.match(/\.pulse-dot:focus-visible\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(focus).toMatch(/outline-offset:\s*-8px/);
   });
 });
 

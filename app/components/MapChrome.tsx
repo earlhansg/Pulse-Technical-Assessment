@@ -38,7 +38,7 @@ export default function MapChrome({
 
   return (
     <>
-      <header className="pointer-events-none absolute left-3 top-3 z-10 flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-card border surface-float px-4 py-2 text-xs text-fg-secondary">
+      <header className="pointer-events-none absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-10 flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-card border surface-float px-4 py-2 text-xs text-fg-secondary">
         <span className="text-sm font-semibold text-fg">Pulse</span>
         {/* Not a live region: the count changes on every poll. You are counted too (D1). */}
         <span className="flex items-center gap-1.5">
@@ -53,14 +53,14 @@ export default function MapChrome({
       </header>
 
       {showHint && (
-        <p className="pointer-events-none absolute bottom-24 left-1/2 z-10 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 animate-toast-in rounded-pill border surface-float px-4 py-2 text-sm text-fg">
+        <p className="pointer-events-none absolute bottom-[calc(6rem+env(safe-area-inset-bottom))] left-1/2 z-10 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 animate-toast-in rounded-pill border surface-float px-4 py-2 text-sm text-fg">
           Tap a dot to say hi
         </p>
       )}
 
       <ul
         aria-label="Map legend"
-        className="pointer-events-none absolute bottom-9 left-3 z-10 flex items-center gap-3 rounded-pill border surface-float px-3 py-1.5 text-xs text-fg-secondary"
+        className="pointer-events-none absolute bottom-[calc(2.25rem+env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-10 flex items-center gap-3 rounded-pill border surface-float px-3 py-1.5 text-xs text-fg-secondary"
       >
         <li className="flex items-center gap-1.5">
           {/* The real marker is 28px with its halo: scaled to the legend's 16px row. */}

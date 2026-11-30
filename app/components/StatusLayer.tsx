@@ -23,7 +23,7 @@ export default function StatusLayer({
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute left-1/2 top-20 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2"
+      className="pointer-events-none absolute left-1/2 top-[calc(5rem+env(safe-area-inset-top))] z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2"
     >
       {request && <RequestCard startedAt={request.startedAt} onCancel={onCancel} />}
       {videoWaiting && (
@@ -56,7 +56,7 @@ function RequestCard({ startedAt, onCancel }: { startedAt: number; onCancel: () 
         <span aria-hidden="true" className="tabular-nums text-fg-muted">{left} s</span>
         <button
           onClick={onCancel}
-          className="rounded-pill bg-control px-3 py-1 text-xs hover:bg-control-hover"
+          className="min-h-11 rounded-pill bg-control px-4 py-1 text-xs hover:bg-control-hover"
         >
           Cancel
         </button>
