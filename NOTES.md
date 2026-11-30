@@ -3,7 +3,7 @@
 | | |
 |:--|:--|
 | Repository | https://github.com/earlhansg/Pulse-Technical-Assessment |
-| Live deployment | _TBD — Vercel URL_ |
+| Live deployment | https://pulse-henna-three.vercel.app (production, deployed from `8fec027`) |
 | Base commit | `d098fe4` (provided starter) |
 
 Kept up to date as each ticket is closed. Bullets are short on purpose.
@@ -331,6 +331,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 - **End asks first only when there's something to lose** (#36, the ticket's default). The other choice was ending at once with a 5 s undo, but an undo can't bring back a peer-to-peer chat: the stranger has already been told and the data channel is closed. A confirm on every End would add a step to the common "wrong person, next" case, where the chat is still empty. The confirm reuses the #32 dialog, so it gets the same safe focus, Esc and inert page.
 - **On a phone, a collapsed chat keeps its header and counts what's new** (#37, decided 2026-11-30). A handle-only bar would show more map, but ending the chat or starting video would then need an expand first. Auto-expanding on each new message would undo the user's choice to look at the map, so the handle shows a count instead. Breakpoints are CSS only (`max-sm:`/`sm:`), not a JS media query, so the server render and the first client render agree.
 - **Peer dots get a 44 px tap area on every device** (#37, decided 2026-11-30). Close dots' tap areas overlap more, and the marker added last wins. A `pointer: coarse`-only size would keep desktop at 24 px, but then a fine-pointer check couldn't measure it.
+- **Deployed with the Vercel CLI, sharing one Postgres database with local dev** (decided 2026-11-30). `DATABASE_URL` is stored as a Production secret and `NEXT_PUBLIC_MAPBOX_TOKEN` as config. The token is inlined at build time, so it must be set before a deploy. A separate production database would keep dev testers off the live map, but it needs a `prisma db push` on a new database and adds little for an app that stores nothing lasting. The GitHub repo is not connected to Vercel yet, so a push does not redeploy: run `npx vercel --prod`.
 
 ## Assumptions
 

@@ -18,7 +18,10 @@ short write-up is required (see **Deliverables**).
 
 ## See it live
 
-A working version is deployed at **https://pulse-silk-eta.vercel.app/**.
+A working version of the starter is deployed at **https://pulse-silk-eta.vercel.app/**.
+
+**This submission** (every fix and enhancement in [`NOTES.md`](NOTES.md)) is deployed at
+**https://pulse-henna-three.vercel.app**.
 
 Because Pulse connects two strangers, you need **two participants** to try it: open
 the link in **two separate browser windows** (e.g. a normal window + an
