@@ -23,7 +23,7 @@ export default function StatusLayer({
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute left-1/2 top-20 z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2"
+      className="pointer-events-none absolute left-1/2 top-[calc(5rem+env(safe-area-inset-top))] z-30 flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2"
     >
       {request && <RequestCard startedAt={request.startedAt} onCancel={onCancel} />}
       {videoWaiting && (

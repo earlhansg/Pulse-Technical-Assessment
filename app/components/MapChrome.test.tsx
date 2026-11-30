@@ -35,9 +35,11 @@ describe("MapChrome top bar", () => {
     const bar = render().match(/<header[^>]*class="([^"]*)"/)?.[1] ?? "";
     expect(bar).toContain("surface-float");
     expect(bar).toMatch(/\bz-10\b/);
-    // Content-width at the top-left, never a full-width strip the desktop chat would cut.
-    expect(bar).toMatch(/\btop-3\b/);
-    expect(bar).toMatch(/\bleft-3\b/);
+    // Content-width at the top-left, never a full-width strip the desktop chat would cut. The
+    // corner offset is 0.75rem, or the notch's inset when that is larger (#37).
+    const tokens = bar.split(/\s+/);
+    expect(tokens).toContain("top-[max(0.75rem,env(safe-area-inset-top))]");
+    expect(tokens).toContain("left-[max(0.75rem,env(safe-area-inset-left))]");
     expect(bar).not.toMatch(/\b(?:inset-x-0|right-0|w-full)\b/);
   });
 });

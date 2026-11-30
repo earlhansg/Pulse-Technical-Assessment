@@ -82,7 +82,7 @@ export function EntryGateView({
   const canRetry = error !== "unsupported";
 
   return (
-    <div className="relative flex min-h-full flex-1 flex-col items-center justify-center overflow-hidden bg-canvas p-6 text-fg">
+    <div className="relative flex min-h-dvh flex-1 flex-col items-center justify-center overflow-hidden bg-canvas px-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] text-fg">
       <div className="entry-backdrop" aria-hidden="true">
         {BACKDROP_DOTS.map((d, i) => (
           <span

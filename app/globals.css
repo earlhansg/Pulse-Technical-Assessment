@@ -194,6 +194,18 @@ body {
   pointer-events: none;
 }
 
+/* Mapbox's logo and attribution sit in its own bottom corners. With viewport-fit=cover (#37) the
+   map runs under the home indicator and a landscape notch, so move them in by the insets. */
+.mapboxgl-ctrl-bottom-left {
+  margin-bottom: env(safe-area-inset-bottom);
+  margin-left: env(safe-area-inset-left);
+}
+
+.mapboxgl-ctrl-bottom-right {
+  margin-bottom: env(safe-area-inset-bottom);
+  margin-right: env(safe-area-inset-right);
+}
+
 /* Outside @theme so the keyframes are always emitted: .pulse-dot-core uses them from plain CSS,
    not through an `animate-*` utility. The glow is the dot's own colour (currentColor). */
 @keyframes pulse-ring {

@@ -7,6 +7,8 @@ import ChatPanel from "@/app/components/ChatPanel";
 import ConnectionPrompt from "@/app/components/ConnectionPrompt";
 import StatusLayer from "@/app/components/StatusLayer";
 import MapChrome from "@/app/components/MapChrome";
+import VideoPanel from "@/app/components/VideoPanel";
+import { EntryGateView } from "@/app/components/EntryGate";
 
 // Styling has no runtime surface in node, so these tests read the sources. They guard the
 // visual system (#29): every colour comes from a token in app/globals.css, and everything
@@ -154,6 +156,79 @@ describe("design tokens", () => {
     expect(at).toBeGreaterThan(css.indexOf(".entry-backdrop-dot {"));
     expect(at).toBeGreaterThan(css.indexOf(".entry-spinner {"));
     expect(read("app/components/EntryGate.tsx")).toContain("entry-backdrop-dot");
+  });
+});
+
+describe("safe areas on a phone with a notch (#37)", () => {
+  const noop = () => {};
+  const chrome = renderToStaticMarkup(
+    createElement(MapChrome, { others: 2, idle: true, tapped: false }),
+  );
+  const status = renderToStaticMarkup(
+    createElement(StatusLayer, { notice: null, request: null, videoWaiting: false, onCancel: noop }),
+  );
+  const video = renderToStaticMarkup(
+    createElement(VideoPanel, { localStream: null, remoteStream: null, onEnd: noop }),
+  );
+  const gate = renderToStaticMarkup(
+    createElement(EntryGateView, { status: "idle", error: null, onEnter: noop }),
+  );
+  const classOf = (html: string, re: RegExp) => html.match(re)?.[1] ?? "";
+
+  // Each layer anchored to a screen edge keeps its old offset as a minimum and moves further in
+  // by the system inset on that edge. Exact classes, so a dropped inset or offset turns red.
+  const LAYERS: [string, string, string[]][] = [
+    ["top bar", classOf(chrome, /<header[^>]*class="([^"]*)"/), [
+      "top-[max(0.75rem,env(safe-area-inset-top))]",
+      "left-[max(0.75rem,env(safe-area-inset-left))]",
+    ]],
+    ["map hint", classOf(chrome, /<p class="([^"]*)">Tap a dot/), [
+      "bottom-[calc(6rem+env(safe-area-inset-bottom))]",
+    ]],
+    ["legend", classOf(chrome, /<ul aria-label="Map legend" class="([^"]*)"/), [
+      "bottom-[calc(2.25rem+env(safe-area-inset-bottom))]",
+      "left-[max(0.75rem,env(safe-area-inset-left))]",
+    ]],
+    ["status stack", classOf(status, /<div role="status" aria-live="polite" class="([^"]*)"/), [
+      "top-[calc(5rem+env(safe-area-inset-top))]",
+    ]],
+    ["video preview", classOf(video, /<div class="([^"]*\bh-40 w-28\b[^"]*)"/), [
+      "right-[max(1rem,env(safe-area-inset-right))]",
+    ]],
+    ["video controls", classOf(video, /<div class="([^"]*)"><button/), [
+      "pb-[max(1rem,env(safe-area-inset-bottom))]",
+    ]],
+    ["entry screen", classOf(gate, /^<div class="([^"]*)"/), [
+      "min-h-dvh",
+      "pt-[max(1.5rem,env(safe-area-inset-top))]",
+      "pb-[max(1.5rem,env(safe-area-inset-bottom))]",
+    ]],
+  ];
+
+  it.each(LAYERS)("the %s moves in by the inset on its edge", (_name, cls, expected) => {
+    expect(cls).not.toBe("");
+    const tokens = cls.split(/\s+/);
+    for (const t of expected) expect(tokens).toContain(t);
+  });
+
+  it("the Mapbox logo and attribution clear the home indicator and the side insets", () => {
+    const css = read("app/globals.css");
+    const rule = (sel: string) =>
+      css.match(new RegExp(`${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+    const left = rule(".mapboxgl-ctrl-bottom-left");
+    const right = rule(".mapboxgl-ctrl-bottom-right");
+    expect(left).toMatch(/margin-bottom:\s*env\(safe-area-inset-bottom\)/);
+    expect(left).toMatch(/margin-left:\s*env\(safe-area-inset-left\)/);
+    expect(right).toMatch(/margin-bottom:\s*env\(safe-area-inset-bottom\)/);
+    expect(right).toMatch(/margin-right:\s*env\(safe-area-inset-right\)/);
+  });
+
+  it("no full-height layout uses 100vh or h-screen", () => {
+    const sources = COMPONENTS.map((f) => [f, read(f)]).concat([["app/page.tsx", pageRender()]]);
+    const hits = sources
+      .filter(([, src]) => /\b(?:h-screen|min-h-screen|100vh)\b/.test(src))
+      .map(([f]) => f);
+    expect(hits).toEqual([]);
   });
 });
 
