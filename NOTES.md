@@ -3,7 +3,7 @@
 | | |
 |:--|:--|
 | Repository | https://github.com/earlhansg/Pulse-Technical-Assessment |
-| Live deployment | https://pulse-henna-three.vercel.app (production, deployed from `8fec027`) |
+| Live deployment | https://pulse-henna-three.vercel.app (production, last deployed from `9ba7c09` on 2026-11-30, which includes #49) |
 | Base commit | `d098fe4` (provided starter) |
 
 Kept up to date as each ticket is closed. Bullets are short on purpose.
