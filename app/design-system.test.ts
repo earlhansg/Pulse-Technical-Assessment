@@ -74,9 +74,36 @@ describe("design tokens", () => {
     const css = read("app/globals.css");
     const at = css.indexOf("@media (prefers-reduced-motion: reduce)");
     expect(at).toBeGreaterThan(0);
-    expect(css.slice(at)).toMatch(/\.pulse-dot\s*\{[^}]*animation:\s*none/);
-    // Same specificity as the base `.pulse-dot` rule, so it only wins if it comes after it.
-    expect(at).toBeGreaterThan(css.indexOf(".pulse-dot {"));
+    // The pulse lives on the inner core since #31 (Mapbox owns the marker root).
+    expect(css.slice(at)).toMatch(/\.pulse-dot-core\s*\{[^}]*animation:\s*none/);
+    // Same specificity as the base rule, so it only wins if it comes after it.
+    expect(at).toBeGreaterThan(css.indexOf(".pulse-dot-core {"));
+  });
+
+  it("peer dots pulse in their own colour and show keyboard focus", () => {
+    const css = read("app/globals.css");
+    expect(css).toMatch(/\.pulse-dot-core\s*\{[^}]*background:\s*currentColor/);
+    expect(css).toMatch(/@keyframes pulse-ring\s*\{[^}]*currentColor/);
+    expect(css).toMatch(/\.pulse-dot:focus-visible\s*\{[^}]*outline:/);
+    // Hover and focus grow the core (the root's transform is Mapbox's).
+    expect(css).toMatch(
+      /\.pulse-dot:hover \.pulse-dot-core,\s*\.pulse-dot:focus-visible \.pulse-dot-core\s*\{[^}]*transform:\s*scale\(/,
+    );
+    // The marker root itself never animates: the pulse is the core's alone.
+    expect(css).not.toMatch(/\.pulse-dot\s*\{[^}]*animation:/);
+  });
+
+  it("a busy dot changes more than its opacity", () => {
+    const css = read("app/globals.css");
+    const busy = css.match(/\.pulse-dot-core\.is-busy\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(busy).toMatch(/background:\s*transparent/);
+    expect(busy).toMatch(/border-style:\s*dashed/);
+    expect(busy).toMatch(/animation:\s*none/);
+    // And a busy dot neither grows on hover/focus nor offers a pointer.
+    expect(css).toMatch(/\.pulse-dot\[aria-disabled="true"\]\s*\{[^}]*cursor:\s*not-allowed/);
+    expect(css).toMatch(
+      /\.pulse-dot\[aria-disabled="true"\]:hover \.pulse-dot-core,\s*\.pulse-dot\[aria-disabled="true"\]:focus-visible \.pulse-dot-core\s*\{[^}]*transform:\s*none/,
+    );
   });
 
   it("reduced motion shows a toast without sliding it in", () => {

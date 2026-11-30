@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import "mapbox-gl/dist/mapbox-gl.css";
 import type { Map as MapboxMap, Marker } from "mapbox-gl";
 import type { PeerDot } from "@/lib/types";
+import { GLOBE_FOG, WORLD_VIEW, applyPeerState, introCamera } from "./map-markers";
 
 // Inlined at build time. No fallback: without a real token the map can't load, so a missing or
 // blank one must reach the setup hint below and skip the Mapbox init entirely.
@@ -56,11 +57,14 @@ export default function WorldMap({
       const map = new mapboxgl.Map({
         container: containerRef.current,
         style: "mapbox://styles/mapbox/dark-v11",
-        // Open centered on the user if we know where they are, else world view.
-        center: me ? [me.lng, me.lat] : [0, 20],
-        zoom: me ? 4 : 1.4,
+        // Open on the whole globe; the "me" effect then flies to the user once the map is ready.
+        center: WORLD_VIEW.center,
+        zoom: WORLD_VIEW.zoom,
+        projection: "globe",
         attributionControl: true,
       });
+      // Fog is part of the style, so a style (re)load resets it: set it on every style.load.
+      map.on("style.load", () => map.setFog(GLOBE_FOG));
       map.on("load", () => {
         if (!cancelled) setReady(true);
       });
@@ -77,11 +81,9 @@ export default function WorldMap({
       mapRef.current = null;
       setReady(false);
     };
-    // `me` is only read for the initial center; we don't want to re-init on change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Show / move the user's own "you are here" pin.
+  // Show / move the user's own "you are here" marker, and fly to it the first time.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready || !me) return;
@@ -93,12 +95,26 @@ export default function WorldMap({
       if (!meMarkerRef.current) {
         const el = document.createElement("div");
         el.className = "pulse-me";
+        el.setAttribute("role", "img");
+        el.setAttribute("aria-label", "You are here");
         el.title = "You are here";
-        el.innerHTML = `<span class="pulse-me-label">Me</span>📍`;
-        // anchor "bottom" → the pin's tip sits on the exact coordinate.
-        meMarkerRef.current = new mapboxgl.Marker({ element: el, anchor: "bottom" })
+        const core = document.createElement("span");
+        core.className = "pulse-me-core";
+        const label = document.createElement("span");
+        label.className = "pulse-me-label";
+        label.textContent = "You";
+        el.append(core, label);
+        // Default centre anchor: the core dot sits on the coordinate; the label hangs above it.
+        meMarkerRef.current = new mapboxgl.Marker({ element: el })
           .setLngLat([me.lng, me.lat])
           .addTo(map);
+
+        const cam = introCamera(
+          me,
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+        );
+        if (cam?.method === "flyTo") map.flyTo({ ...cam.options, duration: 2500 });
+        else if (cam) map.jumpTo(cam.options);
       } else {
         meMarkerRef.current.setLngLat([me.lng, me.lat]);
       }
@@ -126,19 +142,32 @@ export default function WorldMap({
         let marker = markers.get(peer.id);
         if (!marker) {
           const el = document.createElement("button");
+          el.type = "button";
           el.className = "pulse-dot";
-          el.style.background = dotColor(peer.id);
-          el.title = "Tap to connect";
+          // An explicit role: Mapbox gives any marker without one role="img", which would hide
+          // that this is a button from screen readers.
+          el.setAttribute("role", "button");
+          const core = document.createElement("span");
+          core.className = "pulse-dot-core";
+          // The core's background and its pulse both use currentColor: one colour per peer.
+          core.style.color = dotColor(peer.id);
+          el.append(core);
           el.addEventListener("click", (e) => {
             e.stopPropagation();
+            // Busy is read off the element, so it is always the last poll's state.
+            if (el.getAttribute("aria-disabled") === "true") return;
             if (canConnectRef.current) onPeerClickRef.current(peer.id);
           });
+          applyPeerState(el, peer.busy);
           marker = new mapboxgl.Marker({ element: el })
             .setLngLat([peer.lng, peer.lat])
             .addTo(map);
           markers.set(peer.id, marker);
+        } else {
+          // Update in place: a re-join can move a dot, and busy flips every chat.
+          marker.setLngLat([peer.lng, peer.lat]);
+          applyPeerState(marker.getElement(), peer.busy);
         }
-        marker.getElement().style.opacity = peer.busy ? "0.35" : "1";
       }
 
       // Drop markers for peers that went offline / got filtered out.
