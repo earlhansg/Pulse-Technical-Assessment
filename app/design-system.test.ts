@@ -93,6 +93,24 @@ describe("design tokens", () => {
     expect(css).not.toMatch(/\.pulse-dot\s*\{[^}]*animation:/);
   });
 
+  it("every control shows one token focus ring from the keyboard (#32)", () => {
+    const css = read("app/globals.css");
+    expect(css).toMatch(
+      /@layer base\s*\{[^@]*:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\);[^}]*outline-offset:\s*2px/,
+    );
+    // Removing the outline is only allowed with a focus-visible replacement on the same element.
+    const hits: string[] = [];
+    const sources = COMPONENTS.map((f) => [f, read(f)]).concat([["app/page.tsx", pageRender()]]);
+    for (const [file, src] of sources) {
+      for (const cls of src.match(/className="[^"]*"/g) ?? []) {
+        if (/\boutline-(?:none|hidden)\b/.test(cls) && !/\bfocus-visible:/.test(cls)) {
+          hits.push(`${file}: ${cls}`);
+        }
+      }
+    }
+    expect(hits).toEqual([]);
+  });
+
   it("a busy dot changes more than its opacity", () => {
     const css = read("app/globals.css");
     const busy = css.match(/\.pulse-dot-core\.is-busy\s*\{([^}]*)\}/)?.[1] ?? "";
