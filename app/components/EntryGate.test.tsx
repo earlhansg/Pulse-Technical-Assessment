@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import { EntryGateView } from "./EntryGate";
 import {
   GEO_OPTIONS,
-  LOCATION_ERRORS,
+  GATE_ERRORS,
   locationErrorKind,
   type GateStatus,
-  type LocationErrorKind,
+  type GateErrorKind,
 } from "./entry-gate";
 
 // The entry screen (#33). The view is props-only, so every state renders on the server; the
@@ -17,7 +17,7 @@ import {
 // real permission prompt, focus and network in a browser.
 
 const noop = () => {};
-const render = (status: GateStatus, error: LocationErrorKind | null = null) =>
+const render = (status: GateStatus, error: GateErrorKind | null = null) =>
   renderToStaticMarkup(createElement(EntryGateView, { status, error, onEnter: noop }));
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
 const source = read("app/components/EntryGate.tsx");
@@ -96,24 +96,51 @@ describe("locating", () => {
         'setStatus("locating"); navigator.geolocation.getCurrentPosition( ',
     );
     expect(flat).toContain(
-      "function fail(kind: LocationErrorKind) { busyRef.current = false; setError(kind); " +
+      "function fail(kind: GateErrorKind) { busyRef.current = false; setError(kind); " +
         'setStatus("error"); }',
     );
   });
 
-  it("keeps the geolocation options and the success path as they were", () => {
+  it("keeps the geolocation options, and hands the raw fix to onReady untouched", () => {
     expect(GEO_OPTIONS).toEqual({ enableHighAccuracy: true, timeout: 15_000, maximumAge: 0 });
     expect(flat).toContain(
       "navigator.geolocation.getCurrentPosition( " +
-        "(pos) => onReady(pos.coords.latitude, pos.coords.longitude), " +
+        '(pos) => onReady(pos.coords.latitude, pos.coords.longitude).catch(() => fail("unreachable")), ' +
         "(err) => fail(locationErrorKind(err.code)), GEO_OPTIONS, );",
+    );
+  });
+
+  // #42: joining happens inside onReady. If it throws (the request fails on the network), the
+  // gate must hear about it, or it stays on "Finding your location…" forever.
+  it("onReady returns a promise, so a failed join reaches the gate", () => {
+    expect(flat).toContain("onReady: (lat: number, lng: number) => Promise<void>;");
+    // The page lets the failure through instead of swallowing it.
+    const page = read("app/page.tsx");
+    const start = page.indexOf("async function handleReady(lat: number, lng: number) {");
+    const end = page.indexOf('if (phase === "gate")', start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const handleReady = page.slice(start, end);
+    expect(handleReady).toContain("await join(null, lat, lng)");
+    expect(handleReady).not.toMatch(/\bcatch\b|\btry\b/);
+    // Going live first would unmount the gate before the join settles, and its failure would
+    // reach nobody.
+    const joined = handleReady.indexOf("await join(");
+    const live = handleReady.indexOf('setPhase("live")');
+    expect(live).toBeGreaterThan(joined);
+    expect(page).toContain("<EntryGate onReady={handleReady} />");
+    // Sibling: a re-join that throws while live runs inside the poll loop's own tick, which
+    // catches it (lib/poll-loop.test.ts "a failed poll keeps the loop going").
+    const flatPage = page.replace(/\s+/g, " ");
+    expect(flatPage).toMatch(
+      /createPollLoop\( async \(\) => \{(?:(?!createPollLoop)[^])*?await rejoinIfReapedRef\.current\(data\?\.present \?\? false\); \}, /,
     );
   });
 
   it("a new attempt hides the previous error", () => {
     const html = render("locating", "denied");
     expect(html).toMatch(/<div[^>]*role="status"[^>]*><\/div>/);
-    expect(text(html)).not.toContain(LOCATION_ERRORS.denied.title);
+    expect(text(html)).not.toContain(GATE_ERRORS.denied.title);
   });
 });
 
@@ -125,31 +152,39 @@ describe("location errors", () => {
   });
 
   it("gives denied, timeout, unavailable and unsupported each their own message", () => {
-    const bodies = Object.values(LOCATION_ERRORS).map((e) => e.body);
-    const titles = Object.values(LOCATION_ERRORS).map((e) => e.title);
-    expect(new Set(bodies).size).toBe(4);
-    expect(new Set(titles).size).toBe(4);
+    const bodies = Object.values(GATE_ERRORS).map((e) => e.body);
+    const titles = Object.values(GATE_ERRORS).map((e) => e.title);
+    expect(new Set(bodies).size).toBe(5);
+    expect(new Set(titles).size).toBe(5);
     titles.forEach((t) => expect(t.length).toBeGreaterThan(0));
     // Each message is about its own failure, not just different words.
-    expect(LOCATION_ERRORS.timeout.title).toMatch(/too long/);
-    expect(LOCATION_ERRORS.timeout.body).toContain(`${(GEO_OPTIONS.timeout ?? 0) / 1000} seconds`);
-    expect(LOCATION_ERRORS.unavailable.body).toMatch(/location services/);
-    expect(LOCATION_ERRORS.unsupported.title).toMatch(/browser/);
+    expect(GATE_ERRORS.timeout.title).toMatch(/too long/);
+    expect(GATE_ERRORS.timeout.body).toContain(`${(GEO_OPTIONS.timeout ?? 0) / 1000} seconds`);
+    expect(GATE_ERRORS.unavailable.body).toMatch(/location services/);
+    expect(GATE_ERRORS.unsupported.title).toMatch(/browser/);
+  });
+
+  it("a failed join says Pulse couldn't be reached, not that the location failed (#42)", () => {
+    expect(GATE_ERRORS).toHaveProperty("unreachable");
+    const { title, body } = GATE_ERRORS.unreachable;
+    expect(title).toMatch(/reach Pulse/);
+    expect(body).toMatch(/connection/);
+    expect(body).toMatch(/try again/i);
   });
 
   it("denied explains how to allow location in the browser", () => {
-    const { body } = LOCATION_ERRORS.denied;
+    const { body } = GATE_ERRORS.denied;
     expect(body).toMatch(/address bar/i);
     expect(body).toMatch(/Allow/);
     expect(body).toMatch(/try again/i);
   });
 
   it("an error shows its message in the status region and offers Try again", () => {
-    for (const kind of ["denied", "timeout", "unavailable"] as const) {
+    for (const kind of ["denied", "timeout", "unavailable", "unreachable"] as const) {
       const html = render("error", kind);
       const region = html.match(/<div[^>]*role="status"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
-      expect(text(region)).toContain(LOCATION_ERRORS[kind].title);
-      expect(text(region)).toContain(LOCATION_ERRORS[kind].body);
+      expect(text(region)).toContain(GATE_ERRORS[kind].title);
+      expect(text(region)).toContain(GATE_ERRORS[kind].body);
       expect(region).not.toContain("<button");
       const b = only(html);
       expect(text(b)).toContain("Try again");
@@ -159,7 +194,7 @@ describe("location errors", () => {
 
   it("unsupported can't be retried, so it offers no Try again", () => {
     const html = render("error", "unsupported");
-    expect(text(html)).toContain(LOCATION_ERRORS.unsupported.body);
+    expect(text(html)).toContain(GATE_ERRORS.unsupported.body);
     expect(text(button(html).join(" "))).not.toContain("Try again");
   });
 
