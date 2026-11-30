@@ -89,6 +89,18 @@ describe("VideoPanel preview", () => {
   });
 });
 
+describe("VideoPanel layout", () => {
+  // #49: the video area is a flex item, so without min-h-0 it can't shrink below the remote
+  // video's 4:3 height at full width. On a landscape window that pushed the call controls and
+  // the preview below the screen. No layout engine runs here, so check the classes directly.
+  it("lets the video area shrink so the controls bar stays on screen", () => {
+    const html = render(fakeStream().stream, fakeStream().stream);
+    const panel = html.match(/<div data-video-panel[^>]*class="([^"]*)"[^>]*>\s*<div class="([^"]*)"/);
+    expect(panel?.[1].split(" ")).toEqual(expect.arrayContaining(["flex", "flex-col"]));
+    expect(panel?.[2].split(" ")).toEqual(expect.arrayContaining(["flex-1", "min-h-0"]));
+  });
+});
+
 describe("setTrackKind", () => {
   it("flips only the tracks of the given kind and leaves the stream otherwise alone", () => {
     const { stream, tracks } = fakeStream();

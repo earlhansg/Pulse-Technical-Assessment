@@ -66,7 +66,9 @@ export default function VideoPanel({
 
   return (
     <div data-video-panel className="absolute inset-0 z-30 flex flex-col bg-void">
-      <div className="relative flex-1">
+      {/* min-h-0 lets this flex item shrink below the video's 4:3 height at full width (#49).
+          Without it, a landscape window pushes the controls bar and the preview off-screen. */}
+      <div className="relative min-h-0 flex-1">
         {/* Remote (full screen) */}
         <video
           ref={remoteRef}
