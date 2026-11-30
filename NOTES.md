@@ -32,6 +32,7 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
 | #32 | 2 | Prompts and controls work with a keyboard | done | this commit |
 | #33 | 2 | The entry screen explains Pulse and recovers from a denied location | done | this commit |
 | #42 | 1 | The entry screen hangs when joining fails on the network | fixed | this commit |
+| #34 | 2 | Video calls have mute, camera-off and a mirrored preview | done | this commit |
 
 ## Phase 1 — Make it run
 
@@ -214,6 +215,12 @@ Kept up to date as each ticket is closed. Bullets are short on purpose.
   - Verified in `agent-browser` against the dev server at 1440×900 and 360×740. The gate loads 22 resources and 0 from `mapbox.com`, with no horizontal overflow. Tab then Enter, followed by two clicks, made one `getCurrentPosition` call, and focus stayed on the busy button. Stubbed codes 1, 3 and 2 each showed their own message with Try again, which ran a new request. Removing `navigator.geolocation` showed the unsupported message with no button. With reduced motion emulated, the backdrop has 0 animations (16 without). Denied, then allowed: Try again entered the map, and Mapbox requests started only then. Two-browser regression (New York, Paris): request → accept → chat both ways → hang-up → both free again.
   - Found in review, not changed here: if `/api/join` fails on the network after the location is found, the gate stays busy with no message, as it did before. Tracked in #42.
   - Before / after: [entry before](docs/screenshots/29-after-gate.png) → [after](docs/screenshots/33-after-gate.png) · [locating](docs/screenshots/33-after-locating.png) · [denied](docs/screenshots/33-after-denied.png) · [phone](docs/screenshots/33-after-gate-phone.png)
+- **A video call had no mute or camera-off, the preview was unmirrored, and the wait said nothing useful** (#34). Broken: `VideoPanel.tsx` had only End video. Your own preview showed the camera as the stranger sees it, so moving left looked like moving right. Until the stranger's stream arrived, the panel said "Waiting for stranger's video…", and nothing announced it. Found: by reading the component during the Phase 2 pass. Fixed:
+  - **Mute / Camera off:** two toggle buttons with fixed labels and `aria-pressed`, disabled when the stream has no track of that kind. They flip `enabled` on the local tracks (`setTrackKind`). `PeerSession.startVideo` sends those same track objects, so the stranger gets silence or a black frame. That needs no renegotiation and no data-channel message, and `lib/webrtc.ts` is unchanged. Each call mounts the panel again with fresh tracks, so both toggles start from the tracks themselves.
+  - **Preview:** mirrored with a CSS `-scale-x-100`. That changes only how it's displayed, not the stream that's sent. While the camera is off, the preview shows "Camera is off".
+  - **Connecting:** "Connecting video…" in a `role="status"` region until the remote stream arrives. Your own preview already shows underneath it.
+  - Decision (issue default): the stranger isn't told when your camera is off. They see a black frame.
+  - Tests: `app/components/VideoPanel.test.tsx` (9: toggle markup and `aria-pressed` both ways, disabled with no tracks, the button and End video wiring, only the local preview is mirrored, Connecting video… shows next to the preview and goes away when the remote stream arrives, `setTrackKind` flips only the given kind and does nothing without a stream). All 8 that test the new behaviour failed before the change.
 
 ## Phase 3 — Make it secure
 
